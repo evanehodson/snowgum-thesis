@@ -25,6 +25,7 @@ library(SNPRelate)
 library(tidyverse)
 library(patchwork)
 library(plotly)
+library(janitor)
 library(knitr)
 options(knitr.kable.NA = "")
 
@@ -41,6 +42,10 @@ species_colors <- c(
   "Eucalyptus stellulata"                   = "#CC79A7"
 )
 taxa <- names(species_colors)
+niph  <- "Eucalyptus pauciflora subsp. niphophila"
+pauci <- "Eucalyptus pauciflora subsp. pauciflora"
+stell <- "Eucalyptus stellulata"
+abbrev_species <- function(x) str_replace(x, "^Eucalyptus\\s+", "E. ")
 
 # plink2's VCF export doubles sample IDs (ID_ID); strip for display only
 undouble <- function(x) sub("^(.*)_\\1$", "\\1", x, perl = TRUE)
@@ -250,6 +255,11 @@ interactive_pca <- function(dfs, pcas, titles = NULL, n_pc = 10) {
 interactive_pca(list(pca_data), list(pca_results$pca))
 ```
 
+```{r pca-variance}
+tibble(PC = paste0("PC", 1:5), `Variance explained (%)` = round(pca_results$pca$varprop[1:5] * 100, 2)) %>%
+  kable(caption = "Thesis: PC1 1.2, PC2 1.0, PC3 0.9")
+```
+
 ### Distance outlier
 
 One further sample (MON0667) was excluded by name for an anomalously high mean distance to all other samples; the PCA above includes it. Distance is 1 minus identity-by-state (`snpgdsIBS`) on the LD-pruned panel.
@@ -298,7 +308,7 @@ if (!file.exists(stride_path)) snpgdsVCF2GDS(stride_vcf, stride_path, verbose = 
 stride_gds <- snpgdsOpen(stride_path)
 stride_info <- snpgdsSummary(stride_gds, show = FALSE)
 
-stride_filters <- c("PC02 > 0.25", "PC01 < -0.2", "PC02 > 0.2")
+stride_filters <- c("PC02 > 0.25", "PC01 < -0.2")
 stride_results <- run_iterative_pca_cleanup(
   stride_gds, intersect(initial_good_samples, stride_info$sample.id), stride_filters)
 stride_df <- stride_results$df %>%
@@ -333,31 +343,174 @@ interactive_pca(list(pca_data, stride_df), list(pca_results$pca, stride_results$
                 titles = c("LD-pruned", "Stride-thinned"))
 ```
 
-## 5. ADMIXTURE (to convert)
+## 5. ADMIXTURE
 
+ADMIXTURE 1.4.0 on `snowgums_clean_pruned` (382 samples after the exclusions above, 197,879 LD-pruned SNPs), K = 1 to 7, 5-fold cross-validation, seed 43, one run per K.
+
+```{r admixture-cv}
+read_cv_error <- function(path) {
+  line <- grep("CV error", readLines(path, warn = FALSE), value = TRUE)
+  as.numeric(str_extract(line, "[0-9.]+$"))
+}
+
+cv <- tibble(K = 1:7) %>%
+  mutate(log_file = file.path(data_dir, sprintf("snowgums_clean_pruned.K%d.log", K)),
+         q_file   = file.path(data_dir, sprintf("snowgums_clean_pruned.%d.Q", K)))
+stopifnot(all(file.exists(cv$log_file)), all(file.exists(cv$q_file)))
+cv <- mutate(cv, cv_error = map_dbl(log_file, read_cv_error))
+
+cv %>% select(K, `CV error` = cv_error) %>% kable()
 ```
-admixture --cv=5 -s 43 snowgums_clean_pruned.bed K    # K = 1 to 7; command reconstructed from the logs
+
+```{r fig-admixture-cv}
+#| fig-width: 6
+#| fig-height: 4.5
+ggplot(cv, aes(K, cv_error)) +
+  geom_line(linewidth = 0.8, color = "grey40") +
+  geom_point(size = 3) +
+  scale_x_continuous(breaks = cv$K) +
+  labs(x = "K", y = "Cross-validation error") +
+  theme_bw()
 ```
 
-382 samples, 197,879 SNPs, one run per K. CV error: K1 0.44437, K2 0.43577, K3 0.43549, K4 0.43847, K5 0.44555, K6 0.45065, K7 0.45799. Reads `.K*.log` and `.{2,3}.Q`. Output: Figs. 8 and 9.
+```{r admixture-q}
+fam <- read_table(file.path(data_dir, "snowgums_clean_pruned.fam"),
+                  col_names = c("fid", "sample_id", "father", "mother", "sex", "phenotype"),
+                  col_types = cols(.default = "c")) %>%
+  mutate(species_clean = unname(taxon_of[paste(sample_id, sample_id, sep = "_")]))
 
-## 6. Heterozygosity (to convert)
+sample_order <- fam %>%
+  filter(!is.na(species_clean)) %>%
+  mutate(species_clean = factor(species_clean, levels = c(stell, pauci, niph))) %>%
+  arrange(species_clean, sample_id) %>%
+  pull(sample_id)
+
+read_q_long <- function(K, q_file) {
+  q <- read_table(q_file, col_names = sprintf("cluster_%d", 1:K), col_types = cols(.default = "d"))
+  stopifnot(nrow(q) == nrow(fam))
+  bind_cols(select(fam, sample_id, species_clean), q) %>%
+    filter(!is.na(species_clean)) %>%
+    mutate(sample_id = factor(sample_id, levels = sample_order)) %>%
+    pivot_longer(starts_with("cluster_"), names_to = "cluster", values_to = "ancestry") %>%
+    mutate(K = K, cluster = paste0("K", K, "_", cluster))
+}
+
+cv_shown <- filter(cv, K %in% c(2, 3))
+admixture_long <- map2_dfr(cv_shown$K, cv_shown$q_file, read_q_long)
+
+top_cluster <- function(k, taxon) {
+  admixture_long %>%
+    filter(K == k, species_clean == taxon) %>%
+    group_by(cluster) %>% summarise(m = mean(ancestry), .groups = "drop") %>%
+    slice_max(m, n = 1) %>% pull(cluster)
+}
+stell_k2 <- top_cluster(2, stell)
+pauci_k2 <- setdiff(unique(admixture_long$cluster[admixture_long$K == 2]), stell_k2)
+
+cluster_taxon <- c(setNames(c(stell, pauci), c(stell_k2, pauci_k2)),
+                   setNames(c(niph, pauci, stell),
+                            c(top_cluster(3, niph), top_cluster(3, pauci), top_cluster(3, stell))))
+cluster_colors <- setNames(unname(species_colors[cluster_taxon]), names(cluster_taxon))
+```
+
+```{r fig-admixture}
+#| fig-width: 10
+#| fig-height: 6
+ggplot(admixture_long, aes(sample_id, ancestry, fill = cluster)) +
+  geom_col(width = 1) +
+  scale_fill_manual(values = cluster_colors, guide = "none") +
+  facet_grid(K ~ species_clean, scales = "free_x", space = "free_x",
+             labeller = labeller(K = function(k) paste0("K=", k), species_clean = abbrev_species)) +
+  labs(x = NULL, y = "Ancestry proportion") +
+  theme_minimal(base_size = 11) +
+  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(),
+        panel.spacing.x = unit(0.15, "lines"), panel.grid = element_blank(),
+        strip.text.y = element_text(face = "bold"), strip.text.x = element_text(face = "italic", size = 8))
+```
+
+Samples whose majority ancestry at K = 3 is from another taxon's cluster (thesis: three *pauciflora*):
+
+```{r admixture-discordant}
+admixture_long %>%
+  filter(K == 3) %>%
+  group_by(sample_id) %>% slice_max(ancestry, n = 1) %>% ungroup() %>%
+  mutate(majority_taxon = cluster_taxon[cluster]) %>%
+  filter(majority_taxon != species_clean) %>%
+  transmute(Sample = as.character(sample_id), Labelled = abbrev_species(species_clean),
+            `Majority cluster` = abbrev_species(majority_taxon), Ancestry = round(ancestry, 3)) %>%
+  arrange(Labelled, desc(Ancestry)) %>%
+  kable()
+```
+
+## 6. Heterozygosity and inbreeding
+
+Per-individual observed and expected heterozygosity from PLINK 2 `--het`, one run per taxon with taxon-specific allele frequencies, over SNPs polymorphic within the taxon.
 
 ```
 plink2 --allow-extra-chr --bfile snowgum_filtered --keep keep_<taxon>.txt --rm-dup force-first --freq --out freq_<taxon>
 plink2 --allow-extra-chr --bfile snowgum_filtered --keep keep_<taxon>.txt --rm-dup force-first --het --read-freq freq_<taxon>.afreq --out het_<taxon>
 ```
 
-Used as written for *pauciflora* and *stellulata* (8 Oct). The *niphophila* file was rerun on 17 Nov as `--het small-sample` without `--allow-extra-chr` or `--rm-dup`, and PLINK ignored `--read-freq`. Reproduce Table 1 from these files before reporting it.
+```{r het}
+het_files <- setNames(file.path(data_dir, c("het_niphophila.het", "het_pauciflora.het", "het_stellulata.het")),
+                      c(niph, pauci, stell))
 
-## 7. Genome-wide Fst (to convert)
+het <- imap_dfr(het_files, function(path, taxon) {
+  read_tsv(path, show_col_types = FALSE) %>% clean_names() %>% mutate(taxon = taxon)
+})
+
+het_stats <- het %>%
+  mutate(ho = (obs_ct - o_hom) / obs_ct, he = (obs_ct - e_hom) / obs_ct) %>%
+  group_by(taxon) %>%
+  summarise(N = n(),
+            Ho = mean(ho), `Ho SD` = sd(ho), He = mean(he),
+            F = 1 - mean(ho) / mean(he), `F SD` = sd(f),
+            .groups = "drop") %>%
+  mutate(taxon = abbrev_species(taxon))
+
+write_csv(het_stats, file.path(out_dir, "heterozygosity_by_taxon.csv"))
+kable(het_stats, digits = 3)
+```
+
+## 7. Genome-wide Fst
+
+Weir and Cockerham Fst (PLINK 2, `method=wc`) between the three taxa.
 
 ```
 plink2 --allow-extra-chr --bfile snowgum_filtered --keep admixture_keep_samples_fixed.txt \
   --pheno taxa_pheno_fixed.txt --pheno-name Taxon --fst Taxon method=wc --out pairwise_fst_results
 ```
 
-Weir and Cockerham, 382 samples, three taxa. Output: Fig. 10.
+```{r fst}
+short_to_full <- c(niphophila = niph, pauciflora = pauci, stellulata = stell)
+
+fst <- read_tsv(file.path(data_dir, "pairwise_fst_results.fst.summary"), show_col_types = FALSE,
+                col_names = c("pop1", "pop2", "wc_fst"), skip = 1) %>%
+  mutate(across(c(pop1, pop2), ~ unname(short_to_full[.x])))
+
+fst_full <- bind_rows(
+  transmute(fst, Pop1 = pop1, Pop2 = pop2, FST = pmax(wc_fst, 0)),
+  transmute(fst, Pop1 = pop2, Pop2 = pop1, FST = pmax(wc_fst, 0)),
+  tibble(Pop1 = unname(short_to_full), Pop2 = unname(short_to_full), FST = 0)
+) %>%
+  mutate(across(c(Pop1, Pop2), ~ factor(.x, levels = unname(short_to_full))))
+```
+
+```{r fig-fst}
+#| fig-width: 7.5
+ggplot(fst_full, aes(Pop2, Pop1, fill = FST)) +
+  geom_tile(color = "white", linewidth = 0.6) +
+  geom_text(aes(label = sprintf("%.4f", FST), color = FST > 0.05), fontface = "bold", size = 4.2) +
+  scale_fill_viridis_c(option = "rocket", direction = -1, name = expression(italic(F)[ST])) +
+  scale_color_manual(values = c("TRUE" = "white", "FALSE" = "black"), guide = "none") +
+  scale_x_discrete(labels = abbrev_species) +
+  scale_y_discrete(labels = abbrev_species) +
+  labs(x = NULL, y = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 35, hjust = 1, face = "bold", color = "black"),
+        axis.text.y = element_text(face = "bold", color = "black"),
+        panel.grid = element_blank())
+```
 
 ## 8. Windowed Fst (to convert)
 
@@ -388,7 +541,7 @@ Reads `pauci_stellulata_1minusIBS.mdist(.id)` (382 samples, Gadi version; comman
 | Sample IDs | plink2 VCF export doubles IDs (`ID_ID`); metadata are matched to that format. |
 | MON0667 | Excluded by name after the PCA; already absent from the Gadi distance matrix. |
 | Distance matrix | Laptop copy had 383 samples (included MON0667); the 382-sample Gadi copy is canonical. Old file in `old/`. |
-| Heterozygosity | *niphophila* run differs from the others (section 6). |
+| Heterozygosity | *niphophila* file is a rerun of the common command; the exploratory `small-sample` run is kept separately (section 6). Thesis Table 1 F SDs for the two subspecies appear transposed (0.047 belongs to *pauciflora*, 0.037 to *niphophila*). |
 | ADMIXTURE | One run per K, seed 43; command reconstructed. |
 | Mantel tests | Original script set no seed. |
 | R packages | Not recorded originally; see session information. |
