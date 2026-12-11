@@ -1,0 +1,7 @@
+class,n_samples,mantel_r,p_value
+within niphophila,46,0.5806077823568545,0.001
+within pauciflora,260,0.3121105343350818,0.001
+within stellulata,76,0.7065595548469084,0.001
+niphophila x pauciflora,306,0.16226392665423214,0.001
+niphophila x stellulata,122,0.0031567591660175563,0.441
+pauciflora x stellulata,336,0.013969840173532012,0.301
