@@ -1,0 +1,22 @@
+﻿project:
+  type: website
+  render:
+    - index.qmd
+    - ch4_population_structure/pop_structure.qmd
+    - seed-sourcing.qmd
+
+website:
+  title: "Snowgum Thesis"
+  navbar:
+    left:
+      - href: index.qmd
+        text: Index
+      - href: ch4_population_structure/pop_structure.qmd
+        text: Population Structure
+      - href: seed-sourcing.qmd
+        text: Seed Sourcing
+
+format:
+  html:
+    theme: cosmo
+    toc: true
