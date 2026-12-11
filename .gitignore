@@ -8,3 +8,8 @@
 **/*.quarto_ipynb
 
 _site/
+
+_site/
+.quarto/
+site_libs/
+/index.html
