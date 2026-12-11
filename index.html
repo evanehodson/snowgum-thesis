@@ -99,6 +99,10 @@ ul.task-list li input[type="checkbox"] {
     <a class="nav-link" href="./ch4_population_structure/pop_structure.html"> 
 <span class="menu-text">Population Structure</span></a>
   </li>  
+  <li class="nav-item">
+    <a class="nav-link" href="./seed_sourcing/seed_sourcing.html"> 
+<span class="menu-text">Seed Sourcing</span></a>
+  </li>  
 </ul>
           </div> <!-- /navcollapse -->
             <div class="quarto-navbar-tools">
@@ -126,13 +130,29 @@ Snowgum Thesis
 <li>
 <a href="ch4_population_structure/pop_structure.html">Population Structure</a> - Chapter 4 analysis of genetic structure, relatedness, Fst, and genomic regions in snow gum.
 </li>
+<li>
+<a href="seed_sourcing/seed_sourcing.html">Seed Sourcing Comparison</a> - Placeholder page for comparing seed sourcing strategies, offsets, genetic risks, and costs.
+</li>
 </ul>
 <h2 class="anchored">
 Repository Structure
 </h2>
-<div style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.85rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; padding: 0.9rem 1rem; border: 1px solid #d0d7de; border-radius: 6px;">
-snowgum-thesis/ |– _quarto.yml # Root Quarto website config and navigation links |– index.qmd # Main hub page with links and repository guide |– ch4_population_structure/ | |– pop_structure.qmd # Chapter 4 Quarto document for population structure | <code>-- output/               # Saved CSVs, sample lists, and PCA PNG figures</code>– snapshot/ |– gadi_scratch_LFMM/ # LFMM run logs and environmental covariate CSV from Gadi |– gadi_scratch_pop_gen/ # Pop-gen logs, sample lists, and windowed Fst script |– gadi_scripts/ # HPC job/shell/Python scripts, BED files, and run logs <code>-- local/         |-- genomic_data/     # Local R scripts/projects (pop gen, GDM, LFMM, Monte Carlo)         |-- misc/             # Miscellaneous figure-generation script</code>– spatial_data/ # Occurrence, boundary, extraction, and mapping scripts
-</div>
+<pre class="text"><code>snowgum-thesis/
+├── _quarto.yml               # Root Quarto website config and navigation links
+├── index.qmd                 # Main hub page with links and repository guide
+├── ch4_population_structure/
+│   ├── pop_structure.qmd     # Chapter 4 Quarto document for population structure
+│   └── output/               # Saved CSVs, sample lists, and PCA PNG figures
+├── seed_sourcing/
+│   └── seed_sourcing.qmd     # Seed sourcing comparison Quarto document
+└── snapshot/
+    ├── gadi_scratch_LFMM/    # LFMM run logs and environmental covariate CSV from Gadi
+    ├── gadi_scratch_pop_gen/ # Pop-gen logs, sample lists, and windowed Fst script
+    ├── gadi_scripts/         # HPC job/shell/Python scripts, BED files, and run logs
+    └── local/
+        ├── genomic_data/     # Local R scripts/projects (pop gen, GDM, LFMM, Monte Carlo)
+        ├── misc/             # Miscellaneous figure-generation script
+        └── spatial_data/     # Occurrence, boundary, extraction, and mapping scripts</code></pre>
 
 
 
