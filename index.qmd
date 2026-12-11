@@ -1,80 +1,24 @@
 ﻿<h1>Snowgum Thesis</h1>
 
 <ul>
-  <li><a href="ch4_population_structure/pop_structure.html">Population Structure</a>  Chapter 4 analysis of genetic structure, relatedness, Fst, and genomic regions in snow gum.</li>
-  <li><a href="seed-sourcing.html">Seed Sourcing Comparison</a>  Placeholder page for comparing seed sourcing strategies, offsets, genetic risks, and costs.</li>
+  <li><a href="ch4_population_structure/pop_structure.html">Population Structure</a> - Chapter 4 analysis of genetic structure, relatedness, Fst, and genomic regions in snow gum.</li>
+  <li><a href="seed-sourcing.html">Seed Sourcing Comparison</a> - Placeholder page for comparing seed sourcing strategies, offsets, genetic risks, and costs.</li>
 </ul>
 
 <h2>Repository Structure</h2>
 
-<style>
-  .repo-tree,
-  .repo-tree ul {
-    list-style: none;
-    margin: 0;
-    padding-left: 1.25rem;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    font-size: 0.85rem;
-    line-height: 1.45;
-  }
-  .repo-tree {
-    padding-left: 0;
-  }
-  .repo-tree ul {
-    position: relative;
-  }
-  .repo-tree ul::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0.55rem;
-    left: 0.35rem;
-    border-left: 1px solid #9aa4b2;
-  }
-  .repo-tree li {
-    position: relative;
-    padding: 0.1rem 0 0.1rem 0.9rem;
-    overflow-wrap: anywhere;
-  }
-  .repo-tree ul li::before {
-    content: "";
-    position: absolute;
-    top: 0.78rem;
-    left: 0.35rem;
-    width: 0.55rem;
-    border-top: 1px solid #9aa4b2;
-  }
-  .repo-tree .note {
-    color: #5c6672;
-  }
-</style>
-
-<ul class="repo-tree">
-  <li><strong>snowgum-thesis/</strong>
-    <ul>
-      <li>_quarto.yml <span class="note"> Root Quarto website config and navigation links</span></li>
-      <li>index.qmd <span class="note"> Main hub page with links and repository guide</span></li>
-      <li>seed-sourcing.qmd <span class="note"> Placeholder page for seed sourcing comparison</span></li>
-      <li><strong>ch4_population_structure/</strong>
-        <ul>
-          <li>pop_structure.qmd <span class="note"> Chapter 4 Quarto document for population structure</span></li>
-          <li><strong>output/</strong> <span class="note"> Saved CSVs, sample lists, and PCA PNG figures</span></li>
-        </ul>
-      </li>
-      <li><strong>snapshot/</strong>
-        <ul>
-          <li><strong>gadi_scratch_LFMM/</strong> <span class="note"> LFMM run logs and environmental covariate CSV from Gadi</span></li>
-          <li><strong>gadi_scratch_pop_gen/</strong> <span class="note"> Pop-gen logs, sample lists, and windowed Fst script</span></li>
-          <li><strong>gadi_scripts/</strong> <span class="note"> HPC job/shell/Python scripts, BED files, and run logs</span></li>
-          <li><strong>local/</strong>
-            <ul>
-              <li><strong>genomic_data/</strong> <span class="note"> Local R scripts/projects (pop gen, GDM, LFMM, Monte Carlo)</span></li>
-              <li><strong>misc/</strong> <span class="note"> Miscellaneous figure-generation script</span></li>
-              <li><strong>spatial_data/</strong> <span class="note"> Occurrence, boundary, extraction, and mapping scripts</span></li>
-            </ul>
-          </li>
-        </ul>
-      </li>
-    </ul>
-  </li>
-</ul>
+<pre style="white-space: pre-wrap; overflow-x: visible; word-break: break-word; font-size: 0.85rem; line-height: 1.5; padding: 0.9rem 1rem; border-radius: 6px;"><code>snowgum-thesis/
+  _quarto.yml               # Root Quarto website config and navigation links
+  index.qmd                 # Main hub page with links and repository guide
+  seed-sourcing.qmd         # Placeholder page for seed sourcing comparison
+  ch4_population_structure/
+    pop_structure.qmd     # Chapter 4 Quarto document for population structure
+    output/               # Saved CSVs, sample lists, and PCA PNG figures
+  snapshot/
+    gadi_scratch_LFMM/    # LFMM run logs and environmental covariate CSV from Gadi
+    gadi_scratch_pop_gen/ # Pop-gen logs, sample lists, and windowed Fst script
+    gadi_scripts/         # HPC job/shell/Python scripts, BED files, and run logs
+    local/
+      genomic_data/     # Local R scripts/projects (pop gen, GDM, LFMM, Monte Carlo)
+      misc/             # Miscellaneous figure-generation script
+      spatial_data/     # Occurrence, boundary, extraction, and mapping scripts</code></pre>
