@@ -3,6 +3,7 @@
   render:
     - index.qmd
     - ch4_population_structure/pop_structure.qmd
+    - seed_sourcing/seed_sourcing.qmd
 
 website:
   title: "Snowgum Thesis"
@@ -12,6 +13,8 @@ website:
         text: Index
       - href: ch4_population_structure/pop_structure.qmd
         text: Population Structure
+      - href: seed_sourcing/seed_sourcing.qmd
+        text: Seed Sourcing
 
 format:
   html:

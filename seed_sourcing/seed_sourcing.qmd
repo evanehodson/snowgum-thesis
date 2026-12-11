@@ -1,0 +1,5 @@
+﻿---
+title: "Seed Sourcing Comparison"
+---
+
+Placeholder page for comparing seed sourcing strategies, genomic offset, genetic risks, and costs.

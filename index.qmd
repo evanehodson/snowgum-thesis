@@ -2,6 +2,7 @@
 
 <ul>
   <li><a href="ch4_population_structure/pop_structure.html">Population Structure</a> - Chapter 4 analysis of genetic structure, relatedness, Fst, and genomic regions in snow gum.</li>
+  <li><a href="seed_sourcing/seed_sourcing.html">Seed Sourcing Comparison</a> - Placeholder page for comparing seed sourcing strategies, offsets, genetic risks, and costs.</li>
 </ul>
 
 <h2>Repository Structure</h2>
@@ -13,6 +14,8 @@ snowgum-thesis/
 ├── ch4_population_structure/
 │   ├── pop_structure.qmd     # Chapter 4 Quarto document for population structure
 │   └── output/               # Saved CSVs, sample lists, and PCA PNG figures
+├── seed_sourcing/
+│   └── seed_sourcing.qmd     # Seed sourcing comparison Quarto document
 └── snapshot/
     ├── gadi_scratch_LFMM/    # LFMM run logs and environmental covariate CSV from Gadi
     ├── gadi_scratch_pop_gen/ # Pop-gen logs, sample lists, and windowed Fst script
