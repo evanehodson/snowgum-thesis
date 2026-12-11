@@ -126,9 +126,6 @@ ul.task-list li input[type="checkbox"] {
 <h1>
 Snowgum Thesis
 </h1>
-<p>
-Working hub linking population structure and seed sourcing documentation across the <em>Eucalyptus pauciflora</em> repository.
-</p>
 <ul>
 <li>
 <a href="ch4_population_structure/pop_structure.html">Population Structure</a> Chapter 4 analysis of genetic structure, relatedness, Fst, and genomic regions in snow gum.
@@ -140,22 +137,21 @@ Working hub linking population structure and seed sourcing documentation across 
 <h2 class="anchored">
 Repository Structure
 </h2>
-<pre><code>snowgum-thesis/
-  _quarto.yml                  # Root Quarto website configuration and navigation links
-  index.qmd                    # Main hub page with links and repository guide
-  seed-sourcing.qmd            # Placeholder page for the seed sourcing comparison section
-  ch4_population_structure/
-    pop_structure.qmd          # Chapter 4 Quarto document for population structure analysis
-    output/                    # Saved tables (CSVs), sample lists, and PCA figure PNGs
-  snapshot/
-    gadi_scratch_LFMM/         # LFMM run logs and environmental covariate data from Gadi
-    gadi_scratch_pop_gen/      # Population genetics logs, sample lists, and windowed Fst script
-    gadi_scripts/              # HPC job/shell/Python scripts, BED files, and run logs
-    local/
-      genomic_data/            # Local R scripts and projects for pop gen, GDM, LFMM, and Monte Carlo runs
-      misc/                    # Miscellaneous figure-generation script
-      spatial_data/            # Occurrence, boundary, extraction, and mapping scripts
-</code></pre>
+<pre style="white-space: pre-wrap; overflow-x: visible; word-break: break-word; font-size: 0.85rem; line-height: 1.45; padding: 0.9rem 1rem; border-radius: 6px;"><code>snowgum-thesis/
+ _quarto.yml               # Root Quarto website config and navigation links
+ index.qmd                 # Main hub page with links and repository guide
+ seed-sourcing.qmd         # Placeholder page for seed sourcing comparison
+ ch4_population_structure/
+    pop_structure.qmd     # Chapter 4 Quarto document for population structure
+    output/               # Saved CSVs, sample lists, and PCA PNG figures
+ snapshot/
+     gadi_scratch_LFMM/    # LFMM run logs and environmental covariate CSV from Gadi
+     gadi_scratch_pop_gen/ # Pop-gen logs, sample lists, and windowed Fst script
+     gadi_scripts/         # HPC job/shell/Python scripts, BED files, and run logs
+     local/
+         genomic_data/     # Local R scripts/projects (pop gen, GDM, LFMM, Monte Carlo)
+         misc/             # Miscellaneous figure-generation script
+         spatial_data/     # Occurrence, boundary, extraction, and mapping scripts</code></pre>
 
 
 
