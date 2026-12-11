@@ -9,16 +9,9 @@
   {
     "objectID": "index.html",
     "href": "index.html",
-    "title": "snowgum-thesis",
+    "title": "\nSnowgum Thesis\n",
     "section": "",
-    "text": "Population Structure\nSeed Sourcing Comparison"
-  },
-  {
-    "objectID": "index.html#repository-structure",
-    "href": "index.html#repository-structure",
-    "title": "snowgum-thesis",
-    "section": "Repository Structure",
-    "text": "Repository Structure\nsnowgum-thesis/\n _quarto.yml\n index.qmd\n seed-sourcing.qmd\n ch4_population_structure/\n    pop_structure.qmd\n    output/\n snapshot/\n     gadi_scratch_LFMM/\n     gadi_scratch_pop_gen/\n     gadi_scripts/\n     local/\n         genomic_data/\n         misc/\n         spatial_data/"
+    "text": "&lt;!DOCTYPE html&gt;\n\n\n\n\nSnowgum Thesis\n\n\n\n\n\n\nWorking hub linking population structure and seed sourcing documentation across the Eucalyptus pauciflora repository.\n\n\n\nPopulation Structure Chapter 4 analysis of genetic structure, relatedness, Fst, and genomic regions in snow gum.\n\n\nSeed Sourcing Comparison Placeholder page for comparing seed sourcing strategies, offsets, genetic risks, and costs.\n\n\n\nRepository Structure\n\nsnowgum-thesis/\n  _quarto.yml                  # Root Quarto website configuration and navigation links\n  index.qmd                    # Main hub page with links and repository guide\n  seed-sourcing.qmd            # Placeholder page for the seed sourcing comparison section\n  ch4_population_structure/\n    pop_structure.qmd          # Chapter 4 Quarto document for population structure analysis\n    output/                    # Saved tables (CSVs), sample lists, and PCA figure PNGs\n  snapshot/\n    gadi_scratch_LFMM/         # LFMM run logs and environmental covariate data from Gadi\n    gadi_scratch_pop_gen/      # Population genetics logs, sample lists, and windowed Fst script\n    gadi_scripts/              # HPC job/shell/Python scripts, BED files, and run logs\n    local/\n      genomic_data/            # Local R scripts and projects for pop gen, GDM, LFMM, and Monte Carlo runs\n      misc/                    # Miscellaneous figure-generation script\n      spatial_data/            # Occurrence, boundary, extraction, and mapping scripts"
   },
   {
     "objectID": "ch4_population_structure/pop_structure.html",

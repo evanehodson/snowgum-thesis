@@ -7,7 +7,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
 
-<title>snowgum-thesis</title>
+<title>Snowgum Thesis</title>
 <style>
 /* Default styles provided by pandoc.
 ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
@@ -82,7 +82,7 @@ ul.task-list li input[type="checkbox"] {
       <div class="navbar-container container-fluid">
       <div class="navbar-brand-container mx-auto">
     <a class="navbar-brand" href="./index.html">
-    <span class="navbar-title">snowgum-thesis</span>
+    <span class="navbar-title">Snowgum Thesis</span>
     </a>
   </div>
             <div id="quarto-search" class="" title="Search"></div>
@@ -114,61 +114,63 @@ ul.task-list li input[type="checkbox"] {
 <div id="quarto-content" class="quarto-container page-columns page-rows-contents page-layout-article page-navbar">
 <!-- sidebar -->
 <!-- margin-sidebar -->
-    <div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
-        <nav id="TOC" role="doc-toc" class="toc-active">
-    <h2 id="toc-title">On this page</h2>
-   
-  <ul>
-  <li><a href="#repository-structure" id="toc-repository-structure" class="nav-link active" data-scroll-target="#repository-structure">Repository Structure</a></li>
-  </ul>
-</nav>
+    <div id="quarto-margin-sidebar" class="sidebar margin-sidebar zindex-bottom">
+        
     </div>
 <!-- main -->
-<main class="content" id="quarto-document-content">
-
-<header id="title-block-header" class="quarto-title-block default">
-<div class="quarto-title">
-<h1 class="title">snowgum-thesis</h1>
-</div>
+<main class="content" id="quarto-document-content"><header id="title-block-header" class="quarto-title-block"><h1 class="title display-7">
+Snowgum Thesis
+</h1></header>
 
 
 
-<div class="quarto-title-meta">
 
-    
-  
-    
-  </div>
-  
+&lt;!DOCTYPE html&gt;
 
 
-</header>
+<meta charset="utf-8">
+<title>
+Snowgum Thesis
+</title>
 
 
+<main>
+
+<p>
+Working hub linking population structure and seed sourcing documentation across the <em>Eucalyptus pauciflora</em> repository.
+</p>
 <ul>
-<li><a href="./ch4_population_structure/pop_structure.html">Population Structure</a></li>
-<li><a href="./seed-sourcing.html">Seed Sourcing Comparison</a></li>
+<li>
+<a href="ch4_population_structure/pop_structure.html">Population Structure</a> Chapter 4 analysis of genetic structure, relatedness, Fst, and genomic regions in snow gum.
+</li>
+<li>
+<a href="seed-sourcing.html">Seed Sourcing Comparison</a> Placeholder page for comparing seed sourcing strategies, offsets, genetic risks, and costs.
+</li>
 </ul>
-<section id="repository-structure" class="level2">
-<h2 class="anchored" data-anchor-id="repository-structure">Repository Structure</h2>
-<pre class="text"><code>snowgum-thesis/
- _quarto.yml
- index.qmd
- seed-sourcing.qmd
- ch4_population_structure/
-    pop_structure.qmd
-    output/
- snapshot/
-     gadi_scratch_LFMM/
-     gadi_scratch_pop_gen/
-     gadi_scripts/
-     local/
-         genomic_data/
-         misc/
-         spatial_data/</code></pre>
+<h2 class="anchored">
+Repository Structure
+</h2>
+<pre><code>snowgum-thesis/
+  _quarto.yml                  # Root Quarto website configuration and navigation links
+  index.qmd                    # Main hub page with links and repository guide
+  seed-sourcing.qmd            # Placeholder page for the seed sourcing comparison section
+  ch4_population_structure/
+    pop_structure.qmd          # Chapter 4 Quarto document for population structure analysis
+    output/                    # Saved tables (CSVs), sample lists, and PCA figure PNGs
+  snapshot/
+    gadi_scratch_LFMM/         # LFMM run logs and environmental covariate data from Gadi
+    gadi_scratch_pop_gen/      # Population genetics logs, sample lists, and windowed Fst script
+    gadi_scripts/              # HPC job/shell/Python scripts, BED files, and run logs
+    local/
+      genomic_data/            # Local R scripts and projects for pop gen, GDM, LFMM, and Monte Carlo runs
+      misc/                    # Miscellaneous figure-generation script
+      spatial_data/            # Occurrence, boundary, extraction, and mapping scripts
+</code></pre>
+</main>
 
 
-</section>
+
+
 
 </main> <!-- /main -->
 <script id="quarto-html-after-body" type="application/javascript">
