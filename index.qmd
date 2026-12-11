@@ -1,23 +1,15 @@
-﻿<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <title>Snowgum Thesis</title>
-</head>
-<body>
-  <main>
-    <h1>Snowgum Thesis</h1>
+﻿<h1>Snowgum Thesis</h1>
 
-    <p>Working hub linking population structure and seed sourcing documentation across the <em>Eucalyptus pauciflora</em> repository.</p>
+<p>Working hub linking population structure and seed sourcing documentation across the <em>Eucalyptus pauciflora</em> repository.</p>
 
-    <ul>
-      <li><a href="ch4_population_structure/pop_structure.html">Population Structure</a>  Chapter 4 analysis of genetic structure, relatedness, Fst, and genomic regions in snow gum.</li>
-      <li><a href="seed-sourcing.html">Seed Sourcing Comparison</a>  Placeholder page for comparing seed sourcing strategies, offsets, genetic risks, and costs.</li>
-    </ul>
+<ul>
+  <li><a href="ch4_population_structure/pop_structure.html">Population Structure</a>  Chapter 4 analysis of genetic structure, relatedness, Fst, and genomic regions in snow gum.</li>
+  <li><a href="seed-sourcing.html">Seed Sourcing Comparison</a>  Placeholder page for comparing seed sourcing strategies, offsets, genetic risks, and costs.</li>
+</ul>
 
-    <h2>Repository Structure</h2>
+<h2>Repository Structure</h2>
 
-    <pre><code>snowgum-thesis/
+<pre><code>snowgum-thesis/
   _quarto.yml                  # Root Quarto website configuration and navigation links
   index.qmd                    # Main hub page with links and repository guide
   seed-sourcing.qmd            # Placeholder page for the seed sourcing comparison section
@@ -33,6 +25,3 @@
       misc/                    # Miscellaneous figure-generation script
       spatial_data/            # Occurrence, boundary, extraction, and mapping scripts
 </code></pre>
-  </main>
-</body>
-</html>
