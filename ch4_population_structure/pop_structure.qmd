@@ -1,6 +1,5 @@
 ---
-title: "Chapter 4: Population structure of snow gum (*Eucalyptus pauciflora*)"
-subtitle: "Analysis notebook: methods and results"
+title: "Population structure of snow gum (*Eucalyptus pauciflora*)"
 author: "Evan Hodson"
 date: today
 format:
@@ -9,6 +8,7 @@ format:
     toc-depth: 3
     code-fold: true
     embed-resources: true
+    lightbox: true
     fig-width: 8
     fig-height: 6.5
 execute:
@@ -16,201 +16,379 @@ execute:
   message: false
 ---
 
-Methods and results for the Chapter 4 population structure analysis. Upstream Gadi steps (PLINK 2, ADMIXTURE, vcftools) are documented but not rerun; their saved outputs are read here. Replaces `pop_gen.R` (archived unchanged in `snapshot/local/genomic_data/pop_gen/`).
-
-## 1. Setup and inputs
+## 1. Setup and inputs {#sec-setup}
 
 ```{r setup}
-library(SNPRelate)
-library(tidyverse)
-library(patchwork)
-library(plotly)
-library(janitor)
-library(knitr)
-options(knitr.kable.NA = "")
+#| code-summary: "Libraries, parameters, and helper functions"
 
-set.seed(43)  # arbitrary; only matters for permutation tests added later
+# ---- Libraries --------------------------------------------------------------
+library(SNPRelate)  # PCA, KING kinship, and IBS on genotype files in GDS format
+library(tidyverse)  # data wrangling and plotting helpers
+library(plotly)     # interactive figures
+library(knitr)      # kable() tables
+library(geosphere)  # great-circle distances between sampling coordinates (section 11)
+library(vegan)      # Mantel tests (section 11)
+options(knitr.kable.NA = "")  # show missing table cells as blank
 
+set.seed(43)  # arbitrary; used only by the k-means step in section 9
+
+# ---- Parameters -------------------------------------------------------------
+# data_dir: folder holding the small input files listed below (kept outside the
+# repository). To use a different location without editing this file, set the
+# POPGEN_DATA environment variable before rendering.
 data_dir <- Sys.getenv("POPGEN_DATA",
   unset = "C:/Users/evane/OneDrive/Desktop/Masters Dissertation/genomic_data/pop_gen")
+
+# out_dir: small result tables written by this notebook (CSV).
 out_dir <- "output"
 dir.create(out_dir, showWarnings = FALSE)
 
-species_colors <- c(
-  "Eucalyptus pauciflora subsp. niphophila" = "#56B4E9",
-  "Eucalyptus pauciflora subsp. pauciflora" = "#E69F00",
-  "Eucalyptus stellulata"                   = "#CC79A7"
-)
-taxa <- names(species_colors)
+# Taxon names exactly as they appear in the metadata, and the colour used for
+# each in every figure.
 niph  <- "Eucalyptus pauciflora subsp. niphophila"
 pauci <- "Eucalyptus pauciflora subsp. pauciflora"
 stell <- "Eucalyptus stellulata"
+species_colors <- setNames(c("#56B4E9", "#E69F00", "#CC79A7"), c(niph, pauci, stell))
+taxa <- names(species_colors)
+
+# ---- Small helpers ----------------------------------------------------------
+# "Eucalyptus stellulata" -> "E. stellulata" (for compact labels)
 abbrev_species <- function(x) str_replace(x, "^Eucalyptus\\s+", "E. ")
 
-# plink2's VCF export doubles sample IDs (ID_ID); strip for display only
+# PLINK 2's VCF export doubles sample IDs ("ID_ID"); remove the repeat for display only.
 undouble <- function(x) sub("^(.*)_\\1$", "\\1", x, perl = TRUE)
+
+# Number formatting for the inline text, e.g. fmt(188848) -> "188,848".
+fmt <- function(x, digits = 0) formatC(x, format = "f", digits = digits, big.mark = ",")
+
+# ---- Interactive figure wrapper ---------------------------------------------
+# widget(p) adds a "Full screen" button to a plotly toolbar and resizes the plot
+# when full screen is entered or left. Every interactive figure is passed through it.
+fs_button <- list(
+  name = "Full screen",
+  icon = list(width = 1000, height = 1000,
+              path = "M100 100H400V200H200V400H100ZM600 100H900V400H800V200H600ZM100 600H200V800H400V900H100ZM900 600V900H600V800H800V600Z"),
+  click = htmlwidgets::JS("function(gd) { if (gd.requestFullscreen) gd.requestFullscreen(); }"))
+
+widget <- function(p) {
+  p %>%
+    config(displaylogo = FALSE, modeBarButtonsToAdd = list(fs_button)) %>%
+    htmlwidgets::onRender("function(el) {
+      var h0 = el.style.height;
+      document.addEventListener('fullscreenchange', function() {
+        var on = document.fullscreenElement === el;
+        el.style.height = on ? '100vh' : h0;
+        el.style.background = on ? 'white' : '';
+        Plotly.relayout(el, {autosize: true});
+      });
+    }")
+}
 ```
 
 | File in `data_dir` | Source |
 |---|---|
-| `snowgums_200k_pruned.vcf.gz` | LD-pruned variants (below) |
-| `snowgums_200k_stride.vcf.gz` | Stride-thinned variants (`stride_sample.sh`) |
-| `snowgums_clean_pruned.{bed,bim,fam}`, `.K1-7.log`, `.1-7.Q` | ADMIXTURE 1.4.0 (section 5) |
-| `het_*.het`, `freq_*.afreq` | PLINK 2 (section 6) |
-| `pairwise_fst_results.fst.summary` | PLINK 2 (section 7) |
-| `fst_*_50kb.windowed.weir.fst` | vcftools (section 8) |
-| `chr6_region_pca.eigenvec`, `chr6_region_het.het` | PLINK 2 (section 9) |
-| `pauci_stellulata_1minusIBS.mdist(.id)` | PLINK, 382 samples (section 11) |
+| `snowgums_200k_pruned.vcf.gz` | LD-pruned variants ([LD pruning](#sec-ld-pruning)) |
+| `snowgums_200k_stride.vcf.gz` | Randomly thinned variants ([section 4](#sec-thinned)) |
+| `snowgums_clean_pruned.{bed,bim,fam}`, `.K1-7.log`, `.1-7.Q` | ADMIXTURE 1.4.0 ([section 5](#sec-admixture)) |
+| `het_*.het`, `freq_*.afreq` | PLINK 2 ([section 6](#sec-het)) |
+| `pairwise_fst_results.fst.summary` | PLINK 2 ([section 7](#sec-fst)) |
+| `fst_*_50kb.windowed.weir.fst` | vcftools ([section 8](#sec-windowed)) |
+| `chr6_region_pca.eigenvec`, `chr6_region_het.het` | PLINK 2 ([section 9](#sec-chr6)) |
+| `pauci_stellulata_1minusIBS.mdist(.id)` | PLINK, 382 samples ([section 11](#sec-ibd)) |
 
-**LD pruning** (PLINK 2, Gadi, 2 Sep 2026): 20,450,435 variants after removing 87 with duplicated IDs; 197,879 retained.
+<!-- TODO commands: how keep_*.txt, taxa_pheno_fixed.txt, admixture_keep_samples_fixed.txt, and pauci_niph_keep_samples.txt were made -->
 
-```
+[**LD pruning**]{#sec-ld-pruning} (PLINK 2, Gadi, 2 Sep 2026): 20,450,435 variants after removing 87 with duplicated IDs; 197,879 retained.
+
+```{bash}
+#| eval: false
+#| code-summary: "LD pruning command"
 plink2 --bfile snowgum_filtered --rm-dup force-first \
   --set-all-var-ids @:#:$r:$a --new-id-max-allele-len 97 \
   --indep-pairwise 100kb 1 0.05 --out pruned_snps
 ```
 
+```{bash}
+#| eval: false
+#| code-summary: "LD-pruned VCF export command"
+plink2 --bfile snowgum_filtered --extract pruned_snps.prune.in \
+  --set-all-var-ids @:#:$r:$a --new-id-max-allele-len 97 \
+  --export vcf --out snowgums_200k_pruned
+# the VCF was then bgzip-compressed and indexed (.csi); those commands were not logged
+```
+
 Sample metadata are read from the Google Sheet (source of truth).
 
 ```{r metadata}
+#| code-summary: "Sample metadata"
+
+# One row per sample; the columns used here are fastq_sample_name and species.
 euc_meta <- read_csv(
   "https://docs.google.com/spreadsheets/d/1QI4KE4M7i8ST6mLNoG8rkkfkUio_3AGQRQY6PQ3Sg24/export?gid=4473427&format=csv",
   show_col_types = FALSE) %>%
+  # Repeat the name ("ID" -> "ID_ID") so it matches the doubled IDs in the genotype files.
   mutate(fastq_sample_name = paste(fastq_sample_name, fastq_sample_name, sep = "_"))
 ```
 
 ```{r gds}
+#| code-summary: "Genotype file (GDS) and sample set"
+
+# SNPRelate reads genotypes from GDS files. Convert the LD-pruned VCF once; later
+# runs reuse the GDS file next to it.
 pruned_gds_path <- file.path(data_dir, "snowgums_200k_pruned.gds")
 if (!file.exists(pruned_gds_path)) {
-  snpgdsVCF2GDS(file.path(data_dir, "snowgums_200k_pruned.vcf.gz"), pruned_gds_path, verbose = FALSE)
+  snpgdsVCF2GDS(file.path(data_dir, "snowgums_200k_pruned.vcf.gz"), pruned_gds_path,
+                verbose = FALSE)
 }
 pruned_gds <- snpgdsOpen(pruned_gds_path)
 pruned_info <- snpgdsSummary(pruned_gds, show = FALSE)
 
+# Samples present in both the genotype file and the metadata.
 initial_good_samples <- pruned_info$sample.id[pruned_info$sample.id %in% euc_meta$fastq_sample_name]
+
+# meta: metadata rows in genotype-file order. species_clean is the species label with
+# any hybrid annotation ("X ..." or " x ...") removed, giving the three taxon names.
 meta <- euc_meta[match(initial_good_samples, euc_meta$fastq_sample_name), ] %>%
   mutate(species_clean = species %>% str_replace("X.*", "") %>% str_replace(" x .*", ""))
-taxon_of <- setNames(meta$species_clean, meta$fastq_sample_name)
 
-cat("SNPs:", length(pruned_info$snp.id), "| samples:", length(initial_good_samples), "(expected 197,879 and 390)\n")
+# taxon_of["ID_ID"] -> taxon name, used throughout to colour and group samples.
+taxon_of <- setNames(meta$species_clean, meta$fastq_sample_name)
+n_start <- length(initial_good_samples)
 ```
 
-## 2. Kinship
+`snpgdsVCF2GDS` keeps biallelic SNPs only, so the SNPRelate analyses (sections 2, 3, 4, 10) use `r fmt(length(pruned_info$snp.id))` of the 197,879 LD-pruned variants, in `r n_start` samples.
 
-KING-robust kinship (Manichaikul et al. 2010; `snpgdsIBDKING`) on the 197,879 LD-pruned SNPs. Pairs above 0.177 (geometric mean of the first-degree and second-degree expectations, 0.25 and 0.125) were treated as relatives, and the sample with the higher missingness in each pair was excluded.
+## 2. Kinship {#sec-kinship}
+
+KING-robust kinship (Manichaikul et al. 2010; `snpgdsIBDKING`, `autosome.only = FALSE`) among all samples. Pairs with kinship > 0.177 (geometric mean of the first-degree and second-degree expectations, 0.25 and 0.125) were treated as relatives. From each pair, the sample with the higher missing-genotype rate (`snpgdsSampMissRate`) was excluded.
 
 ```{r kinship, cache=TRUE}
-king <- snpgdsIBDKING(pruned_gds, sample.id = initial_good_samples, autosome.only = FALSE, verbose = FALSE)
+#| code-summary: "Kinship estimation and exclusion of relatives"
+
+kin_threshold <- 0.177  # pairs above this are treated as relatives
+
+# Pairwise KING-robust kinship matrix (samples x samples).
+king <- snpgdsIBDKING(pruned_gds, sample.id = initial_good_samples,
+                      autosome.only = FALSE, verbose = FALSE)
 kinship_mat <- king$kinship
 rownames(kinship_mat) <- colnames(kinship_mat) <- king$sample.id
 
-close_relatives <- kinship_mat %>%
-  as.data.frame() %>%
-  rownames_to_column("sample_1") %>%
-  pivot_longer(-sample_1, names_to = "sample_2", values_to = "kinship") %>%
-  filter(sample_1 < sample_2, kinship > 0.177) %>%
-  arrange(desc(kinship))
-write_csv(close_relatives, file.path(out_dir, "king_close_relative_pairs.csv"))
-
+# Per-sample fraction of missing genotypes; decides which member of a pair is dropped.
 missrate <- snpgdsSampMissRate(pruned_gds, sample.id = initial_good_samples)
 names(missrate) <- initial_good_samples
 
-related_exclusions <- close_relatives %>%
-  mutate(exclude = if_else(missrate[sample_1] >= missrate[sample_2], sample_1, sample_2)) %>%
-  pull(exclude) %>% unique()
+# One row per related pair: both IDs, their kinship and missing rates, and the
+# sample to exclude (the one with the higher missing rate; ties drop sample_1).
+relatives <- kinship_mat %>%
+  as.data.frame() %>%
+  rownames_to_column("sample_1") %>%
+  pivot_longer(-sample_1, names_to = "sample_2", values_to = "kinship") %>%
+  filter(sample_1 < sample_2, kinship > kin_threshold) %>%  # each pair once, above threshold
+  arrange(desc(kinship)) %>%
+  mutate(miss_1 = missrate[sample_1], miss_2 = missrate[sample_2],
+         excluded = if_else(miss_1 >= miss_2, sample_1, sample_2))
+write_csv(relatives, file.path(out_dir, "king_close_relative_pairs.csv"))
 
+# Remove the excluded samples from the working sample set and the metadata.
+related_exclusions <- unique(relatives$excluded)
 n_before_kinship <- length(initial_good_samples)
 initial_good_samples <- setdiff(initial_good_samples, related_exclusions)
 meta <- meta %>% filter(!fastq_sample_name %in% related_exclusions)
+n_after_kinship <- length(initial_good_samples)
+```
+
+```{r fig-kinship-hist}
+#| code-summary: "Distribution of pairwise kinship by pair class"
+
+short_taxon <- c("niphophila", "pauciflora", "stellulata")  # legend labels, in the order of `taxa`
+
+# Taxon of each sample in the matrix (1 = niphophila, 2 = pauciflora, 3 = stellulata).
+tax_idx <- match(taxon_of[rownames(kinship_mat)], taxa)
+
+# Every unique sample pair, its kinship, and its class: "within <taxon>" or "<taxon A> x <taxon B>".
+pairs <- which(upper.tri(kinship_mat), arr.ind = TRUE)
+lo <- pmin(tax_idx[pairs[, 1]], tax_idx[pairs[, 2]])
+hi <- pmax(tax_idx[pairs[, 1]], tax_idx[pairs[, 2]])
+pair_class <- ifelse(lo == hi,
+                     paste("within", short_taxon[lo]),
+                     paste(short_taxon[lo], "x", short_taxon[hi]))
+kin_vals <- kinship_mat[pairs]
+
+# One colour per class: the taxon colour for within-taxon pairs, a separate colour per taxon pair.
+pair_colors <- c(setNames(unname(species_colors), paste("within", short_taxon)),
+                 setNames(c("#009E73", "#D55E00", "#0072B2"),
+                          c(paste(short_taxon[1], "x", short_taxon[2]),
+                            paste(short_taxon[1], "x", short_taxon[3]),
+                            paste(short_taxon[2], "x", short_taxon[3]))))
+
+# Histogram per pair class on shared bins (binned in R so the figure does not embed
+# every pairwise value).
+bin_breaks <- seq(floor(min(kin_vals) * 20) / 20, ceiling(max(kin_vals) * 20) / 20, length.out = 151)
+p <- plot_ly()
+for (cl in names(pair_colors)) {
+  v <- kin_vals[pair_class == cl]
+  if (length(v) == 0) next
+  h <- hist(v, breaks = bin_breaks, plot = FALSE)
+  p <- add_trace(p, x = h$mids, y = h$counts, type = "bar", name = cl,
+                 marker = list(color = pair_colors[[cl]]),
+                 hovertemplate = paste0(cl, "<br>kinship %{x:.3f}<br>%{y} pairs<extra></extra>"))
+}
+
+p %>%
+  layout(barmode = "overlay", bargap = 0,
+         xaxis = list(title = "KING-robust kinship"),
+         yaxis = list(title = "Sample pairs", type = "log"),
+         legend = list(orientation = "h", y = -0.2),
+         # dashed line and label at the relatedness threshold
+         shapes = list(list(type = "line", x0 = kin_threshold, x1 = kin_threshold,
+                            y0 = 0, y1 = 1, yref = "paper",
+                            line = list(color = "red", dash = "dash"))),
+         annotations = list(list(x = kin_threshold, y = 1, yref = "paper", xanchor = "left",
+                                 text = paste("threshold", kin_threshold), showarrow = FALSE))) %>%
+  widget()
 ```
 
 ```{r kinship-table}
-close_relatives %>%
-  mutate(across(c(sample_1, sample_2), undouble), kinship = round(kinship, 3)) %>%
-  kable(caption = "Pairs above the relatedness threshold")
-cat("Excluded:", paste(undouble(related_exclusions), collapse = ", "),
-    "| samples:", n_before_kinship, "->", length(initial_good_samples), "\n")
+#| code-summary: "Related pairs and exclusions"
+
+relatives %>%
+  transmute(`Sample 1` = undouble(sample_1), `Sample 2` = undouble(sample_2),
+            Kinship = kinship, `Missing rate 1` = miss_1, `Missing rate 2` = miss_2,
+            Excluded = undouble(excluded)) %>%
+  kable(digits = 4, caption = paste("Pairs with kinship >", kin_threshold,
+                                    "(sample with the higher missing rate excluded)"))
 ```
 
-```{r fig-kinship}
-#| fig-cap: "Pairwise kinship (KING-robust), all samples before exclusions. Ordered by taxon (strip: niphophila, pauciflora, stellulata), then by hierarchical clustering within taxon. Bright off-diagonal cells are close relatives."
-ord_ids <- unlist(lapply(split(names(taxon_of), taxon_of)[names(species_colors)], function(ids) {
-  ids <- intersect(ids, rownames(kinship_mat))
-  if (length(ids) < 3) return(ids)
-  ids[hclust(as.dist(0.5 - kinship_mat[ids, ids]), method = "average")$order]
-}), use.names = FALSE)
+`r length(related_exclusions)` samples excluded: `r n_before_kinship` to `r n_after_kinship`.
 
-kin_ord <- kinship_mat[ord_ids, ord_ids]
-diag(kin_ord) <- NA
-heat_df <- as.data.frame(as.table(kin_ord)) %>% setNames(c("row", "col", "kinship"))
+## 3. Principal component analysis {#sec-pca}
 
-heat <- ggplot(heat_df, aes(col, row, fill = kinship)) +
-  geom_raster() +
-  scale_fill_viridis_c(name = "Kinship", na.value = "white") +
-  scale_x_discrete(expand = c(0, 0)) +
-  scale_y_discrete(expand = c(0, 0), limits = rev) +
-  theme_void()
-
-strip <- ggplot(tibble(id = factor(ord_ids, levels = ord_ids), taxon = taxon_of[ord_ids]),
-                aes(id, 1, fill = taxon)) +
-  geom_raster() +
-  scale_fill_manual(values = species_colors) +
-  scale_x_discrete(expand = c(0, 0)) +
-  scale_y_continuous(expand = c(0, 0)) +
-  theme_void() + theme(legend.position = "none")
-
-strip / heat + plot_layout(heights = c(1, 30))
-```
-
-## 3. Principal component analysis
-
-`snpgdsPCA` on the LD-pruned panel, all sequence classes included (`autosome.only = FALSE`). The 76 *E. stellulata* samples are the outgroup. Outliers are removed iteratively: each round runs PCA, drops samples meeting that round's filter, and reruns. Here one round was used (`PC01 < -0.2`).
+`snpgdsPCA` (`autosome.only = FALSE`) on the `r n_after_kinship` samples remaining after kinship exclusion. Outliers are removed iteratively: each round runs PCA on the current samples, removes those meeting that round's criterion, and repeats; a final PCA is run on the samples that remain. Criterion: PC1 < -0.2.
 
 ```{r pca, cache=TRUE}
+#| code-summary: "Iterative PCA cleanup (function and LD-pruned run)"
+
+# Eigenvectors from snpgdsPCA -> data frame with columns PC01, PC02, ... and sample_id.
 pca_to_df <- function(pca) {
   df <- as.data.frame(pca$eigenvect)
   colnames(df) <- sprintf("PC%02d", seq_len(ncol(df)))
   mutate(df, sample_id = as.character(pca$sample.id))
 }
 
+#' Iterative PCA outlier removal.
+#'
+#' @param gds      open SNPRelate GDS file
+#' @param samples  sample IDs to start from
+#' @param filters  data frame, one row per round: pc (e.g. "PC01"), op ("<" or ">"),
+#'                 cutoff. Samples meeting a round's criterion are removed after that round.
+#' @return list: rounds (PCA, scores, and criterion of every round, as run before the
+#'         removal), pca and df (final PCA on the remaining samples), removed (every
+#'         removed sample with its round and criterion)
 run_iterative_pca_cleanup <- function(gds, samples, filters) {
-  removed <- tibble(sample_id = character(), round = integer(), filter = character())
-  for (i in seq_along(filters)) {
+  rounds <- list()
+  removed <- tibble(sample_id = character(), round = integer(), criterion = character())
+
+  for (i in seq_len(nrow(filters))) {
+    # PCA on the current sample set, then flag samples meeting this round's criterion.
     pca <- snpgdsPCA(gds, sample.id = samples, autosome.only = FALSE, verbose = FALSE)
-    out <- pca$sample.id[eval(parse(text = filters[i]), envir = pca_to_df(pca))]
-    removed <- bind_rows(removed, tibble(sample_id = out, round = i, filter = filters[i]))
-    samples <- setdiff(samples, out)
+    df <- pca_to_df(pca)
+    flag <- match.fun(filters$op[i])(df[[filters$pc[i]]], filters$cutoff[i])
+    crit <- sprintf("%s %s %s", sub("PC0?", "PC", filters$pc[i]), filters$op[i], filters$cutoff[i])
+
+    rounds[[i]] <- list(pca = pca, df = mutate(df, flagged = flag), criterion = crit)
+    removed <- bind_rows(removed, tibble(sample_id = df$sample_id[flag], round = i, criterion = crit))
+    samples <- setdiff(samples, df$sample_id[flag])   # carry the reduced set into the next round
   }
+
+  # Final PCA on the samples that remain.
   pca <- snpgdsPCA(gds, sample.id = samples, autosome.only = FALSE, verbose = FALSE)
-  list(pca = pca, df = pca_to_df(pca), removed = removed)
+  list(rounds = rounds, pca = pca, df = pca_to_df(pca), removed = removed)
 }
 
-pca_results <- run_iterative_pca_cleanup(pruned_gds, initial_good_samples, "PC01 < -0.2")
+# LD-pruned panel: one round, remove samples with PC1 < -0.2.
+pruned_filters <- tibble(pc = "PC01", op = "<", cutoff = -0.2)
+pca_results <- run_iterative_pca_cleanup(pruned_gds, initial_good_samples, pruned_filters)
 
+# Scores joined to metadata for plotting.
 pca_data <- pca_results$df %>%
   left_join(meta, by = join_by(sample_id == fastq_sample_name)) %>%
   mutate(short_id = undouble(sample_id))
 
+# Sample list that passed the cleanup (input to later steps).
 writeLines(pca_results$pca$sample.id, file.path(out_dir, "final_pca_samples.txt"))
 ```
 
-```{r pca-counts}
-cat("Removed:", paste(undouble(pca_results$removed$sample_id), collapse = ", "),
-    "| samples:", nrow(pca_data), "(thesis: four removed)\n")
+```{r cleanup-figure-fn}
+#| code-summary: "Cleanup figure function"
+
+#' Round-by-round view of an iterative cleanup: one panel per round (PCA before the
+#' removal, with the flagged samples marked by a red x and the criterion as a dashed
+#' line) and a last panel for the PCA after all removals.
+#'
+#' @param res      output of run_iterative_pca_cleanup()
+#' @param filters  the filters data frame that was passed to it
+cleanup_figure <- function(res, filters) {
+  # Scores of one round, labelled with its criterion and the number removed.
+  step_df <- function(r, i) {
+    r$df %>% mutate(step = sprintf("Round %d: %s (%d removed)", i, r$criterion, sum(r$df$flagged)))
+  }
+  rounds_df <- bind_rows(lapply(seq_along(res$rounds), function(i) step_df(res$rounds[[i]], i)))
+  final_df <- res$df %>% mutate(flagged = FALSE, step = sprintf("After cleanup (n = %d)", nrow(res$df)))
+
+  plot_df <- bind_rows(rounds_df, final_df) %>%
+    mutate(taxon = taxon_of[sample_id], short_id = undouble(sample_id),
+           step = factor(step, levels = unique(step)))   # keep panels in round order
+
+  # One cutoff line per round: vertical for a PC1 criterion, horizontal for PC2.
+  lines_df <- tibble(step = factor(unique(rounds_df$step), levels = levels(plot_df$step)),
+                     pc = filters$pc, cutoff = filters$cutoff)
+
+  p <- ggplot(plot_df, aes(PC01, PC02)) +
+    geom_point(aes(color = taxon, text = short_id), size = 1.8, alpha = 0.85) +
+    geom_point(data = filter(plot_df, flagged), aes(text = short_id),
+               color = "red", shape = 4, size = 3, stroke = 1) +      # flagged samples
+    geom_vline(data = filter(lines_df, pc == "PC01"), aes(xintercept = cutoff),
+               linetype = "dashed", color = "red") +
+    geom_hline(data = filter(lines_df, pc == "PC02"), aes(yintercept = cutoff),
+               linetype = "dashed", color = "red") +
+    facet_wrap(~ step, scales = "free") +
+    scale_color_manual(values = species_colors, labels = abbrev_species, name = NULL) +
+    labs(x = "PC1", y = "PC2") +
+    theme_bw() + theme(legend.position = "bottom")
+
+  # ggplotly turns the figure interactive; "text" supplies the hover label (sample ID).
+  widget(suppressWarnings(ggplotly(p, tooltip = "text")))
+}
 ```
 
-Choose the PC for each axis from the dropdowns, click a legend entry to hide a taxon (double-click to isolate it), and hover for sample IDs. Thesis Fig. 7a is PC1 vs PC2 and Fig. 7b is PC1 vs PC3.
+```{r fig-cleanup}
+cleanup_figure(pca_results, pruned_filters)
+```
+
+`r nrow(pca_results$removed)` samples removed (`r paste(undouble(pca_results$removed$sample_id), collapse = ", ")`); `r nrow(pca_data)` remain.
+
+Axes can be chosen from the dropdowns; click a legend entry to hide a taxon (double-click to isolate it).
 
 ```{r fig-pca}
-# One or two panels; the dropdowns and the legend act on all panels
+#| code-summary: "Interactive PCA function and final PCA"
+
+#' Interactive PCA scatter plot with one or two panels. Dropdowns choose the PC on
+#' each axis (applied to every panel); clicking a legend entry hides that taxon in
+#' every panel.
+#'
+#' @param dfs     list of data frames (one per panel) with PC01.., species_clean, short_id
+#' @param pcas    list of the matching snpgdsPCA results (for variance explained)
+#' @param titles  optional panel titles
+#' @param n_pc    number of PCs offered in the dropdowns
 interactive_pca <- function(dfs, pcas, titles = NULL, n_pc = 10) {
   n <- length(dfs)
-  sfx <- c("", "2")[seq_len(n)]
-  dom <- if (n == 1) list(c(0, 1)) else list(c(0, 0.47), c(0.53, 1))
+  sfx <- c("", "2")[seq_len(n)]                 # plotly axis suffixes: x/y, x2/y2
+  dom <- if (n == 1) list(c(0, 1)) else list(c(0, 0.47), c(0.53, 1))  # horizontal extent of each panel
   pcs <- sprintf("PC%02d", seq_len(n_pc))
   pc_lab <- lapply(pcas, function(p) sprintf("%s (%.1f%%)", pcs, p$varprop[seq_len(n_pc)] * 100))
   by_taxon <- lapply(dfs, function(d) split(d, factor(d$species_clean, levels = taxa)))
 
+  # One scatter trace per taxon per panel; starts as PC1 vs PC2.
   p <- plot_ly()
   for (k in seq_len(n)) for (tx in taxa) {
     d <- by_taxon[[k]][[tx]]
@@ -221,11 +399,15 @@ interactive_pca <- function(dfs, pcas, titles = NULL, n_pc = 10) {
                    marker = list(color = species_colors[[tx]], size = 8, opacity = 0.85))
   }
 
+  # Dropdown for one axis ("x" or "y"). Choosing PCi swaps the plotted values in all
+  # traces and updates the axis titles; "update" = restyle (data) + relayout (titles).
   axis_menu <- function(axis, active, x_pos) {
     list(type = "dropdown", direction = "down", active = active - 1,
          x = x_pos, y = 1.12, xanchor = "left", yanchor = "top",
          buttons = lapply(seq_along(pcs), function(i) {
-           vals <- unlist(lapply(by_taxon, function(bt) lapply(bt, function(d) d[[pcs[i]]])), recursive = FALSE)
+           # new values for every trace, in trace order (panel 1 taxa, then panel 2 taxa)
+           vals <- unlist(lapply(by_taxon, function(bt) lapply(bt, function(d) d[[pcs[i]]])),
+                          recursive = FALSE)
            axis_titles <- setNames(lapply(seq_len(n), function(k) pc_lab[[k]][i]),
                                    paste0(axis, "axis", sfx, ".title.text"))
            list(method = "update", label = pcs[i],
@@ -233,6 +415,7 @@ interactive_pca <- function(dfs, pcas, titles = NULL, n_pc = 10) {
          }))
   }
 
+  # Small "x" and "y" labels beside the dropdowns, plus optional panel titles.
   ann <- list(list(text = "x", x = 0,    y = 1.085, xref = "paper", yref = "paper", showarrow = FALSE),
               list(text = "y", x = 0.26, y = 1.085, xref = "paper", yref = "paper", showarrow = FALSE))
   if (!is.null(titles)) for (k in seq_len(n)) {
@@ -240,6 +423,7 @@ interactive_pca <- function(dfs, pcas, titles = NULL, n_pc = 10) {
                                    xref = "paper", yref = "paper", showarrow = FALSE, yanchor = "bottom")
   }
 
+  # Layout: legend, dropdowns, and the axes of each panel.
   lay <- list(legend = list(orientation = "h", y = -0.15), margin = list(t = 90),
               updatemenus = list(axis_menu("x", 1, 0.04), axis_menu("y", 2, 0.30)),
               annotations = ann)
@@ -249,324 +433,949 @@ interactive_pca <- function(dfs, pcas, titles = NULL, n_pc = 10) {
     lay[[paste0("yaxis", sfx[k])]] <- list(domain = c(0, 1), anchor = paste0("x", sfx[k]),
                                            title = list(text = pc_lab[[k]][2]), zeroline = FALSE)
   }
-  do.call(layout, c(list(p), lay))
+  widget(do.call(layout, c(list(p), lay)))
 }
 
 interactive_pca(list(pca_data), list(pca_results$pca))
 ```
 
-```{r pca-variance}
-tibble(PC = paste0("PC", 1:5), `Variance explained (%)` = round(pca_results$pca$varprop[1:5] * 100, 2)) %>%
-  kable(caption = "Thesis: PC1 1.2, PC2 1.0, PC3 0.9")
+```{r scree-fn}
+#| code-summary: "Scree plot function"
+
+#' Scree plot (variance explained per PC); several PCA results can be overlaid.
+#'
+#' @param pcas  named list of snpgdsPCA results; names label the lines
+#' @param n     number of PCs shown
+scree_plot <- function(pcas, n = 20) {
+  p <- plot_ly()
+  for (nm in names(pcas)) {
+    v <- tibble(PC = seq_len(n), pct = pcas[[nm]]$varprop[seq_len(n)] * 100)
+    p <- add_trace(p, data = v, x = ~PC, y = ~pct, type = "scatter", mode = "lines+markers",
+                   name = nm, hovertemplate = "PC%{x}: %{y:.2f}%<extra></extra>")
+  }
+  widget(layout(p, xaxis = list(title = "Principal component", dtick = 1),
+                yaxis = list(title = "Variance explained (%)", rangemode = "tozero"),
+                legend = list(orientation = "h", y = -0.2)))
+}
+```
+
+```{r fig-scree}
+scree_plot(list("LD-pruned, after cleanup" = pca_results$pca))
 ```
 
 ### Distance outlier
 
-One further sample (MON0667) was excluded by name for an anomalously high mean distance to all other samples; the PCA above includes it. Distance is 1 minus identity-by-state (`snpgdsIBS`) on the LD-pruned panel.
+One further sample was excluded by name for an anomalously high mean distance to all other samples. Distance is 1 minus identity-by-state (`snpgdsIBS`, LD-pruned SNPs), averaged over all other samples in the PCA set.
 
 ```{r distance-outlier}
+#| code-summary: "Distance outlier"
+
+# The sample excluded after the PCA (the exclusion is applied by name).
 technical_outlier_exclusions <- "MON0667_MON0667"
 
-ibs <- snpgdsIBS(pruned_gds, sample.id = pca_results$pca$sample.id, autosome.only = FALSE, verbose = FALSE)
+# Mean (1 - IBS) of each sample to all others in the PCA set.
+ibs <- snpgdsIBS(pruned_gds, sample.id = pca_results$pca$sample.id,
+                 autosome.only = FALSE, verbose = FALSE)
 mean_dist <- tibble(sample_id = ibs$sample.id,
                     mean_dist = rowSums(1 - ibs$ibs) / (nrow(ibs$ibs) - 1)) %>%
   mutate(taxon = taxon_of[sample_id])
 
+# The outlier against the other samples of its own taxon (z score).
 out_row <- filter(mean_dist, sample_id == technical_outlier_exclusions)
 peers <- filter(mean_dist, taxon == out_row$taxon, sample_id != technical_outlier_exclusions)
+out_z <- (out_row$mean_dist - mean(peers$mean_dist)) / sd(peers$mean_dist)
 
-tibble(Sample = undouble(out_row$sample_id), Taxon = out_row$taxon,
-       `Mean distance` = out_row$mean_dist,
-       `Taxon mean (others)` = mean(peers$mean_dist),
-       `Taxon SD (others)` = sd(peers$mean_dist),
-       `z score` = (out_row$mean_dist - mean(peers$mean_dist)) / sd(peers$mean_dist)) %>%
-  mutate(across(where(is.numeric), ~ round(.x, 4))) %>%
-  kable()
-
-ggplot(mean_dist, aes(mean_dist, fill = taxon)) +
-  geom_histogram(bins = 60) +
-  geom_vline(xintercept = out_row$mean_dist, linetype = "dashed") +
-  annotate("text", x = out_row$mean_dist, y = Inf, label = "MON0667", hjust = 1.1, vjust = 2, size = 3.5) +
-  scale_fill_manual(values = species_colors) +
-  labs(x = "Mean 1 - IBS to all other samples", y = "Samples", fill = "Taxa") +
-  theme_bw() + theme(legend.position = "bottom")
-
+# The sample set used from here on.
 clean_sample_ids <- setdiff(pca_data$sample_id, technical_outlier_exclusions)
-cat("Analysis set:", length(clean_sample_ids), "samples (thesis: 382 = 260 + 46 + 76)\n")
+
+plot_ly(mean_dist, x = ~mean_dist, color = ~taxon, colors = species_colors,
+        type = "histogram", nbinsx = 60,
+        hovertemplate = "mean distance %{x:.4f}<br>%{y} samples<extra></extra>") %>%
+  layout(barmode = "stack",
+         xaxis = list(title = "Mean 1 - IBS to all other samples"),
+         yaxis = list(title = "Samples"), legend = list(orientation = "h", y = -0.2),
+         shapes = list(list(type = "line", x0 = out_row$mean_dist, x1 = out_row$mean_dist,
+                            y0 = 0, y1 = 1, yref = "paper",
+                            line = list(color = "black", dash = "dash"))),
+         annotations = list(list(x = out_row$mean_dist, y = 1, yref = "paper", xanchor = "right",
+                                 text = undouble(technical_outlier_exclusions), showarrow = FALSE))) %>%
+  widget()
 ```
 
-## 4. Sensitivity: LD-pruned versus stride-thinned panel
+`r undouble(technical_outlier_exclusions)` (`r abbrev_species(out_row$taxon)`): mean distance `r fmt(out_row$mean_dist, 4)`, against `r fmt(mean(peers$mean_dist), 4)` ± `r fmt(sd(peers$mean_dist), 4)` (SD) for the other samples of its taxon (z = `r fmt(out_z, 1)`).
 
-PCA used the LD-pruned panel because it is the principled choice (independent SNPs). LD pruning also removes the high-LD sites an inversion creates, so it may weaken inversion-linked structure. The same cleanup and PCA are run here on the stride-thinned panel (every n-th SNP, no LD criterion) from the same post-kinship samples, and the removed individuals are compared.
+### Samples removed
 
-PC signs are arbitrary between runs, so the threshold applies to this run's orientation. Add a filter after inspecting each round.
+```{r fig-removed}
+#| code-summary: "Samples removed at each step"
 
-```{r stride-pca, cache=TRUE}
-stride_vcf <- file.path(data_dir, "snowgums_200k_stride.vcf.gz")
-stride_path <- file.path(data_dir, "snowgums_200k_stride.gds")
-if (!file.exists(stride_path)) snpgdsVCF2GDS(stride_vcf, stride_path, verbose = FALSE)
-stride_gds <- snpgdsOpen(stride_path)
-stride_info <- snpgdsSummary(stride_gds, show = FALSE)
+# Every removed sample with the step that removed it.
+removed_tbl <- bind_rows(
+  tibble(step = "Kinship", sample_id = related_exclusions),
+  tibble(step = "PCA cleanup", sample_id = pca_results$removed$sample_id),
+  tibble(step = "Distance outlier", sample_id = technical_outlier_exclusions)) %>%
+  mutate(taxon = taxon_of[sample_id], short_id = undouble(sample_id))
 
-stride_filters <- c("PC02 > 0.25", "PC01 < -0.2")
-stride_results <- run_iterative_pca_cleanup(
-  stride_gds, intersect(initial_good_samples, stride_info$sample.id), stride_filters)
-stride_df <- stride_results$df %>%
+# Axis labels show the sample count before and after each step.
+step_counts <- c(n_before_kinship, n_after_kinship, nrow(pca_data), length(clean_sample_ids))
+step_labels <- c("Kinship", "PCA cleanup", "Distance outlier")
+step_axis <- sprintf("%s<br>%d to %d", step_labels, head(step_counts, -1), tail(step_counts, -1))
+
+# Stacked bars: removed samples per step, split by taxon; hover lists the IDs.
+removed_tbl %>%
+  group_by(step, taxon) %>%
+  summarise(n = n(), ids = paste(short_id, collapse = ", "), .groups = "drop") %>%
+  mutate(label = step_axis[match(step, step_labels)]) %>%
+  plot_ly(x = ~label, y = ~n, color = ~taxon, colors = species_colors, type = "bar",
+          text = ~ids, hovertemplate = "%{text}<extra></extra>") %>%
+  layout(barmode = "stack",
+         xaxis = list(title = "", categoryorder = "array", categoryarray = step_axis),
+         yaxis = list(title = "Samples removed", dtick = 1),
+         legend = list(orientation = "h", y = -0.25)) %>%
+  widget()
+```
+
+Analysis set: `r length(clean_sample_ids)` samples (`r paste(sapply(taxa, function(t) sum(taxon_of[clean_sample_ids] == t)), collapse = " / ")` for subsp. *niphophila* / subsp. *pauciflora* / *stellulata*).
+
+## 4. Sensitivity: LD-pruned versus thinned panel {#sec-thinned}
+
+The same iterative cleanup and PCA on a randomly thinned panel (200,000 variants chosen at random, no LD criterion), starting from the same `r n_after_kinship` post-kinship samples. PC signs are arbitrary between runs, so each criterion refers to the orientation of that round's PCA.
+
+```{bash}
+#| eval: false
+#| code-summary: "Thinned panel command"
+# 200,000 variants chosen at random from snowgum_filtered; the file name keeps the historical "stride" label.
+# --seed is the seed PLINK logged for the original run, so this reproduces the panel.
+plink2 --bfile snowgum_filtered --rm-dup force-first --thin-count 200000 --seed 1788326577 \
+  --set-all-var-ids @:#:$r:$a --new-id-max-allele-len 97 \
+  --export vcf --out snowgums_200k_stride
+```
+
+```{r thin-pca, cache=TRUE}
+#| code-summary: "Iterative PCA cleanup on the thinned panel"
+
+# Convert the thinned VCF to GDS once, as for the LD-pruned panel.
+thin_vcf <- file.path(data_dir, "snowgums_200k_stride.vcf.gz")
+thin_path <- file.path(data_dir, "snowgums_200k_stride.gds")
+if (!file.exists(thin_path)) snpgdsVCF2GDS(thin_vcf, thin_path, verbose = FALSE)
+thin_gds <- snpgdsOpen(thin_path)
+thin_info <- snpgdsSummary(thin_gds, show = FALSE)
+
+# Two rounds: PC1 < -0.2, then PC2 > 0.2.
+thin_filters <- tibble(pc = c("PC01", "PC02"),
+                         op = c("<", ">"),
+                         cutoff = c(-0.2, 0.2))
+thin_results <- run_iterative_pca_cleanup(
+  thin_gds, intersect(initial_good_samples, thin_info$sample.id), thin_filters)
+
+thin_df <- thin_results$df %>%
   left_join(meta, by = join_by(sample_id == fastq_sample_name)) %>%
   mutate(short_id = undouble(sample_id))
-snpgdsClose(stride_gds)
+snpgdsClose(thin_gds)
 ```
 
-```{r stride-tables}
-tibble(
-  Panel = c("LD-pruned", "Stride-thinned"),
-  SNPs = c(length(pruned_info$snp.id), length(stride_info$snp.id)),
-  Samples = c(nrow(pca_data), nrow(stride_df)),
-  `PC1 (%)` = round(c(pca_results$pca$varprop[1], stride_results$pca$varprop[1]) * 100, 2),
-  `PC2 (%)` = round(c(pca_results$pca$varprop[2], stride_results$pca$varprop[2]) * 100, 2),
-  `PC3 (%)` = round(c(pca_results$pca$varprop[3], stride_results$pca$varprop[3]) * 100, 2)
-) %>% kable(caption = "Final PCA on each panel")
-
-full_join(
-  select(pca_results$removed, sample_id, `LD-pruned round` = round),
-  select(stride_results$removed, sample_id, `Stride round` = round), by = "sample_id") %>%
-  mutate(Taxon = taxon_of[sample_id], Sample = undouble(sample_id)) %>%
-  select(Sample, Taxon, `LD-pruned round`, `Stride round`) %>%
-  arrange(Taxon, Sample) %>%
-  kable(caption = "Samples removed by iterative cleanup (blank: not removed on that panel)")
+```{r fig-cleanup-thin}
+cleanup_figure(thin_results, thin_filters)
 ```
+
+LD-pruned panel: `r fmt(length(pruned_info$snp.id))` SNPs, `r nrow(pca_data)` samples after cleanup. Thinned panel: `r fmt(length(thin_info$snp.id))` SNPs, `r nrow(thin_df)` samples after cleanup.
 
 The dropdowns set the axes of both panels, and the legend toggles taxa in both.
 
-```{r fig-stride}
-interactive_pca(list(pca_data, stride_df), list(pca_results$pca, stride_results$pca),
-                titles = c("LD-pruned", "Stride-thinned"))
+```{r fig-thin}
+interactive_pca(list(pca_data, thin_df), list(pca_results$pca, thin_results$pca),
+                titles = c("LD-pruned", "Thinned"))
 ```
 
-## 5. ADMIXTURE
+```{r fig-scree-thin}
+scree_plot(list("LD-pruned" = pca_results$pca, "Thinned" = thin_results$pca))
+```
+
+```{r thin-removed}
+#| code-summary: "Samples removed on each panel"
+
+# One row per sample removed on either panel, with the round that removed it on each.
+full_join(
+  select(pca_results$removed, sample_id, `LD-pruned round` = round),
+  select(thin_results$removed, sample_id, `Thinned round` = round),
+  by = "sample_id") %>%
+  mutate(Taxon = abbrev_species(taxon_of[sample_id]), Sample = undouble(sample_id)) %>%
+  select(Sample, Taxon, `LD-pruned round`, `Thinned round`) %>%
+  arrange(Taxon, Sample) %>%
+  kable(caption = "Samples removed by the iterative cleanup on each panel (blank: not removed)")
+```
+
+## 5. ADMIXTURE {#sec-admixture}
 
 ADMIXTURE 1.4.0 on `snowgums_clean_pruned` (382 samples after the exclusions above, 197,879 LD-pruned SNPs), K = 1 to 7, 5-fold cross-validation, seed 43, one run per K.
 
+```{bash}
+#| eval: false
+#| code-summary: "ADMIXTURE input (PLINK 2)"
+plink2 --allow-extra-chr --bfile snowgum_filtered --extract pruned_snps.prune.in \
+  --keep admixture_keep_samples_fixed.txt --set-all-var-ids @:#:$r:$a \
+  --new-id-max-allele-len 97 --make-bed --out snowgums_clean_pruned
+```
+
+```{bash}
+#| eval: false
+#| code-summary: "ADMIXTURE command"
+# reconstructed from the log header (the original command line was not recorded)
+admixture --cv=5 -s 43 snowgums_clean_pruned.bed K    # K = 1 to 7
+```
+
 ```{r admixture-cv}
+#| code-summary: "Cross-validation error"
+
+# The CV error is the last number on the "CV error (K=k): x" line of each log.
 read_cv_error <- function(path) {
   line <- grep("CV error", readLines(path, warn = FALSE), value = TRUE)
   as.numeric(str_extract(line, "[0-9.]+$"))
 }
 
+# One row per K with its log, its ancestry (Q) file, and its CV error.
 cv <- tibble(K = 1:7) %>%
   mutate(log_file = file.path(data_dir, sprintf("snowgums_clean_pruned.K%d.log", K)),
          q_file   = file.path(data_dir, sprintf("snowgums_clean_pruned.%d.Q", K)))
 stopifnot(all(file.exists(cv$log_file)), all(file.exists(cv$q_file)))
 cv <- mutate(cv, cv_error = map_dbl(log_file, read_cv_error))
 
-cv %>% select(K, `CV error` = cv_error) %>% kable()
+plot_ly(cv, x = ~K, y = ~cv_error, type = "scatter", mode = "lines+markers",
+        marker = list(size = 9), line = list(color = "grey40"),
+        hovertemplate = "K = %{x}<br>CV error %{y:.5f}<extra></extra>") %>%
+  layout(xaxis = list(title = "K", dtick = 1), yaxis = list(title = "Cross-validation error")) %>%
+  widget()
 ```
 
-```{r fig-admixture-cv}
-#| fig-width: 6
-#| fig-height: 4.5
-ggplot(cv, aes(K, cv_error)) +
-  geom_line(linewidth = 0.8, color = "grey40") +
-  geom_point(size = 3) +
-  scale_x_continuous(breaks = cv$K) +
-  labs(x = "K", y = "Cross-validation error") +
-  theme_bw()
-```
+Q-file rows follow the `.fam` order. Clusters at K = 2 and 3 take the color of the taxon with the highest mean ancestry in them (at K = 2, *niphophila* shares the *pauciflora* color); other K use a fixed palette.
 
 ```{r admixture-q}
+#| code-summary: "Ancestry proportions and cluster colours"
+
+# The .fam file gives the sample order of every .Q file. Attach each sample's taxon
+# (metadata IDs are doubled, so repeat the .fam ID to look it up).
 fam <- read_table(file.path(data_dir, "snowgums_clean_pruned.fam"),
                   col_names = c("fid", "sample_id", "father", "mother", "sex", "phenotype"),
                   col_types = cols(.default = "c")) %>%
   mutate(species_clean = unname(taxon_of[paste(sample_id, sample_id, sep = "_")]))
 
+# Plot order: taxa grouped (stellulata, pauciflora, niphophila), samples sorted by ID within each.
 sample_order <- fam %>%
   filter(!is.na(species_clean)) %>%
   mutate(species_clean = factor(species_clean, levels = c(stell, pauci, niph))) %>%
   arrange(species_clean, sample_id) %>%
   pull(sample_id)
 
+# Read one Q file (rows = samples, columns = clusters) into long format:
+# one row per sample and cluster, with the ancestry proportion.
 read_q_long <- function(K, q_file) {
   q <- read_table(q_file, col_names = sprintf("cluster_%d", 1:K), col_types = cols(.default = "d"))
-  stopifnot(nrow(q) == nrow(fam))
+  stopifnot(nrow(q) == nrow(fam))                      # Q rows must match the .fam samples
   bind_cols(select(fam, sample_id, species_clean), q) %>%
     filter(!is.na(species_clean)) %>%
-    mutate(sample_id = factor(sample_id, levels = sample_order)) %>%
     pivot_longer(starts_with("cluster_"), names_to = "cluster", values_to = "ancestry") %>%
     mutate(K = K, cluster = paste0("K", K, "_", cluster))
 }
 
-cv_shown <- filter(cv, K %in% c(2, 3))
-admixture_long <- map2_dfr(cv_shown$K, cv_shown$q_file, read_q_long)
+Ks <- 2:7  # K values shown in the ancestry figure
+admixture_long <- map2_dfr(Ks, cv$q_file[match(Ks, cv$K)], read_q_long)
 
+# The cluster with the highest mean ancestry among the samples of a taxon, at a given K.
 top_cluster <- function(k, taxon) {
   admixture_long %>%
     filter(K == k, species_clean == taxon) %>%
     group_by(cluster) %>% summarise(m = mean(ancestry), .groups = "drop") %>%
     slice_max(m, n = 1) %>% pull(cluster)
 }
+
+# Name each cluster at K = 2 and 3 after the taxon it represents. At K = 2 the cluster
+# that is not stellulata's is shared by the two subspecies and is named after pauciflora.
 stell_k2 <- top_cluster(2, stell)
 pauci_k2 <- setdiff(unique(admixture_long$cluster[admixture_long$K == 2]), stell_k2)
-
 cluster_taxon <- c(setNames(c(stell, pauci), c(stell_k2, pauci_k2)),
                    setNames(c(niph, pauci, stell),
                             c(top_cluster(3, niph), top_cluster(3, pauci), top_cluster(3, stell))))
-cluster_colors <- setNames(unname(species_colors[cluster_taxon]), names(cluster_taxon))
+
+# Colour of a cluster: its taxon's colour at K = 2 and 3, a fixed palette otherwise.
+cluster_color <- function(k, cluster) {
+  if (k %in% c(2, 3)) return(unname(species_colors[cluster_taxon[[cluster]]]))
+  unname(palette.colors(k, "Dark 2"))[as.integer(str_extract(cluster, "\\d+$"))]
+}
 ```
 
 ```{r fig-admixture}
-#| fig-width: 10
-#| fig-height: 6
-ggplot(admixture_long, aes(sample_id, ancestry, fill = cluster)) +
-  geom_col(width = 1) +
-  scale_fill_manual(values = cluster_colors, guide = "none") +
-  facet_grid(K ~ species_clean, scales = "free_x", space = "free_x",
-             labeller = labeller(K = function(k) paste0("K=", k), species_clean = abbrev_species)) +
-  labs(x = NULL, y = "Ancestry proportion") +
-  theme_minimal(base_size = 11) +
-  theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(),
-        panel.spacing.x = unit(0.15, "lines"), panel.grid = element_blank(),
-        strip.text.y = element_text(face = "bold"), strip.text.x = element_text(face = "italic", size = 8))
+#| code-summary: "Ancestry figure (K selectable)"
+
+# Taxon block boundaries along the sample axis (dividing lines and labels).
+group_n <- table(factor(fam$species_clean[match(sample_order, fam$sample_id)], levels = c(stell, pauci, niph)))
+bounds <- cumsum(group_n)
+starts <- bounds - group_n
+k_default <- 3  # K shown when the figure first loads
+
+# One stacked-bar trace per cluster per K; only the traces of the chosen K are visible.
+p <- plot_ly()
+for (k in Ks) for (cl in sprintf("K%d_cluster_%d", k, 1:k)) {
+  d <- admixture_long %>% filter(K == k, cluster == cl) %>% arrange(match(sample_id, sample_order))
+  cl_label <- sub("^K\\d+_cluster_", "cluster ", cl)
+  p <- add_trace(p, x = d$sample_id, y = d$ancestry, type = "bar", name = cl_label,
+                 marker = list(color = cluster_color(k, cl)),
+                 visible = (k == k_default), showlegend = FALSE,
+                 hovertemplate = paste0("%{x}<br>", cl_label, ": %{y:.3f}<extra></extra>"))
+}
+
+# Dropdown: show the K traces and hide the rest (traces are ordered K = 2, 3, ..., 7).
+k_buttons <- lapply(Ks, function(k) list(
+  method = "restyle", label = paste("K =", k),
+  args = list(list(visible = unlist(lapply(Ks, function(k2) rep(k2 == k, k2)))))))
+
+p %>%
+  layout(barmode = "stack", bargap = 0,
+         xaxis = list(type = "category", categoryorder = "array", categoryarray = sample_order,
+                      showticklabels = FALSE, title = ""),
+         yaxis = list(title = "Ancestry proportion", range = c(0, 1)),
+         updatemenus = list(list(type = "dropdown", direction = "down",
+                                 active = which(Ks == k_default) - 1, x = 0, y = 1.15,
+                                 xanchor = "left", yanchor = "top", buttons = k_buttons)),
+         # black lines between taxon blocks, taxon names below
+         shapes = unname(lapply(head(bounds, -1), function(b) list(
+           type = "line", x0 = b - 0.5, x1 = b - 0.5, y0 = 0, y1 = 1, yref = "paper",
+           line = list(color = "black", width = 1)))),
+         annotations = lapply(seq_along(group_n), function(i) list(
+           x = (starts[i] + bounds[i] - 1) / 2, y = -0.04, yref = "paper", yanchor = "top",
+           showarrow = FALSE, text = paste0("<i>", abbrev_species(names(group_n)[i]), "</i>"),
+           font = list(size = 11))),
+         margin = list(t = 70, b = 70)) %>%
+  widget()
 ```
 
-Samples whose majority ancestry at K = 3 is from another taxon's cluster (thesis: three *pauciflora*):
+Samples whose majority ancestry at K = 3 is from another taxon's cluster:
 
 ```{r admixture-discordant}
+#| code-summary: "Samples assigned to another taxon's cluster"
+
 admixture_long %>%
   filter(K == 3) %>%
-  group_by(sample_id) %>% slice_max(ancestry, n = 1) %>% ungroup() %>%
+  group_by(sample_id) %>% slice_max(ancestry, n = 1) %>% ungroup() %>%  # each sample's largest cluster
   mutate(majority_taxon = cluster_taxon[cluster]) %>%
-  filter(majority_taxon != species_clean) %>%
-  transmute(Sample = as.character(sample_id), Labelled = abbrev_species(species_clean),
+  filter(majority_taxon != species_clean) %>%                           # cluster belongs to a different taxon
+  transmute(Sample = sample_id, Labelled = abbrev_species(species_clean),
             `Majority cluster` = abbrev_species(majority_taxon), Ancestry = round(ancestry, 3)) %>%
   arrange(Labelled, desc(Ancestry)) %>%
   kable()
 ```
 
-## 6. Heterozygosity and inbreeding
+## 6. Heterozygosity and inbreeding {#sec-het}
 
-Per-individual observed and expected heterozygosity from PLINK 2 `--het`, one run per taxon with taxon-specific allele frequencies, over SNPs polymorphic within the taxon.
+Per-individual observed and expected heterozygosity from PLINK 2 `--het`, one run per taxon with taxon-specific allele frequencies, over SNPs polymorphic within the taxon. F = 1 - mean(Ho) / mean(He) per taxon; the per-individual F values are those reported by PLINK.
 
-```
+```{bash}
+#| eval: false
+#| code-summary: "PLINK 2 commands"
 plink2 --allow-extra-chr --bfile snowgum_filtered --keep keep_<taxon>.txt --rm-dup force-first --freq --out freq_<taxon>
 plink2 --allow-extra-chr --bfile snowgum_filtered --keep keep_<taxon>.txt --rm-dup force-first --het --read-freq freq_<taxon>.afreq --out het_<taxon>
 ```
 
 ```{r het}
-het_files <- setNames(file.path(data_dir, c("het_niphophila.het", "het_pauciflora.het", "het_stellulata.het")),
-                      c(niph, pauci, stell))
+#| code-summary: "Heterozygosity per individual and per taxon"
 
-het <- imap_dfr(het_files, function(path, taxon) {
-  read_tsv(path, show_col_types = FALSE) %>% clean_names() %>% mutate(taxon = taxon)
-})
+# PLINK 2 .het columns: O(HOM) observed homozygous genotypes, E(HOM) expected homozygous
+# genotypes (from the allele frequencies), OBS_CT genotypes counted, F inbreeding coefficient.
+# Observed heterozygosity Ho = (OBS_CT - O(HOM)) / OBS_CT; expected He = (OBS_CT - E(HOM)) / OBS_CT.
+read_het <- function(path, taxon) {
+  read_tsv(path, show_col_types = FALSE) %>%
+    # tidy the column names: "#FID" -> fid, "O(HOM)" -> o_hom, "OBS_CT" -> obs_ct
+    rename_with(~ tolower(.x) %>% str_replace_all("[^a-z0-9]+", "_") %>% str_remove("^_|_$")) %>%
+    mutate(taxon = taxon, ho = (obs_ct - o_hom) / obs_ct, he = (obs_ct - e_hom) / obs_ct)
+}
+het <- bind_rows(
+  read_het(file.path(data_dir, "het_niphophila.het"), niph),
+  read_het(file.path(data_dir, "het_pauciflora.het"), pauci),
+  read_het(file.path(data_dir, "het_stellulata.het"), stell))
 
+# Per-taxon summary: means and SDs of Ho, He, and F.
 het_stats <- het %>%
-  mutate(ho = (obs_ct - o_hom) / obs_ct, he = (obs_ct - e_hom) / obs_ct) %>%
   group_by(taxon) %>%
-  summarise(N = n(),
-            Ho = mean(ho), `Ho SD` = sd(ho), He = mean(he),
-            F = 1 - mean(ho) / mean(he), `F SD` = sd(f),
-            .groups = "drop") %>%
+  summarise(N = n(), Ho = mean(ho), `Ho SD` = sd(ho), He = mean(he),
+            F = 1 - mean(ho) / mean(he), `F SD` = sd(f), .groups = "drop") %>%
   mutate(taxon = abbrev_species(taxon))
-
 write_csv(het_stats, file.path(out_dir, "heterozygosity_by_taxon.csv"))
+```
+
+```{r fig-het}
+#| code-summary: "Heterozygosity figure (metric selectable)"
+
+het_metrics <- c(ho = "Observed heterozygosity", he = "Expected heterozygosity", f = "F (per individual)")
+
+# One box (with every individual as a point) per metric and taxon; only the chosen
+# metric's boxes are visible.
+p <- plot_ly()
+for (m in names(het_metrics)) for (tx in taxa) {
+  d <- filter(het, taxon == tx)
+  p <- add_trace(p, y = d[[m]], x = abbrev_species(tx), type = "box", name = abbrev_species(tx),
+                 boxpoints = "all", jitter = 0.5, pointpos = 0, boxmean = TRUE,
+                 fillcolor = "rgba(0,0,0,0)", line = list(color = species_colors[[tx]]),
+                 marker = list(color = species_colors[[tx]], size = 4, opacity = 0.7),
+                 text = d$iid, hovertemplate = "%{text}<br>%{y:.4f}<extra></extra>",
+                 visible = (m == "ho"), showlegend = FALSE)
+}
+
+# Dropdown: show one metric's traces and retitle the y axis.
+het_buttons <- lapply(seq_along(het_metrics), function(i) list(
+  method = "update", label = het_metrics[[i]],
+  args = list(list(visible = rep(seq_along(het_metrics) == i, each = length(taxa))),
+              list(yaxis.title.text = het_metrics[[i]]))))
+
+p %>%
+  layout(yaxis = list(title = het_metrics[["ho"]]), xaxis = list(title = ""),
+         updatemenus = list(list(type = "dropdown", direction = "down", active = 0,
+                                 x = 0, y = 1.15, xanchor = "left", yanchor = "top",
+                                 buttons = het_buttons)),
+         margin = list(t = 70)) %>%
+  widget()
+```
+
+```{r het-table}
 kable(het_stats, digits = 3)
 ```
 
-## 7. Genome-wide Fst
+## 7. Genome-wide Fst {#sec-fst}
 
-Weir and Cockerham Fst (PLINK 2, `method=wc`) between the three taxa.
+Weir and Cockerham Fst (PLINK 2, `method=wc`) between the three taxa. Negative estimates are set to 0. In the figure, edge lengths are proportional to Fst.
 
-```
+```{bash}
+#| eval: false
+#| code-summary: "PLINK 2 command"
 plink2 --allow-extra-chr --bfile snowgum_filtered --keep admixture_keep_samples_fixed.txt \
   --pheno taxa_pheno_fixed.txt --pheno-name Taxon --fst Taxon method=wc --out pairwise_fst_results
 ```
 
 ```{r fst}
+#| code-summary: "Pairwise Fst and taxon layout"
+
+# The summary file lists the three pairs with short taxon names; map them to the full names.
 short_to_full <- c(niphophila = niph, pauciflora = pauci, stellulata = stell)
 
 fst <- read_tsv(file.path(data_dir, "pairwise_fst_results.fst.summary"), show_col_types = FALSE,
                 col_names = c("pop1", "pop2", "wc_fst"), skip = 1) %>%
-  mutate(across(c(pop1, pop2), ~ unname(short_to_full[.x])))
+  mutate(across(c(pop1, pop2), ~ unname(short_to_full[.x])),
+         fst = pmax(wc_fst, 0))                       # negative estimates set to 0
 
-fst_full <- bind_rows(
-  transmute(fst, Pop1 = pop1, Pop2 = pop2, FST = pmax(wc_fst, 0)),
-  transmute(fst, Pop1 = pop2, Pop2 = pop1, FST = pmax(wc_fst, 0)),
-  tibble(Pop1 = unname(short_to_full), Pop2 = unname(short_to_full), FST = 0)
-) %>%
-  mutate(across(c(Pop1, Pop2), ~ factor(.x, levels = unname(short_to_full))))
+# Fst between taxa a and b, whichever order the file lists them in.
+fst_of <- function(a, b) fst$fst[(fst$pop1 == a & fst$pop2 == b) | (fst$pop1 == b & fst$pop2 == a)]
+d_np <- fst_of(niph, pauci); d_ns <- fst_of(niph, stell); d_ps <- fst_of(pauci, stell)
+
+# Place the three taxa in a plane so that their pairwise distances equal their Fst:
+# niphophila at the origin, pauciflora on the x axis, stellulata from the law of cosines.
+tx <- (d_ns^2 + d_np^2 - d_ps^2) / (2 * d_np)
+ty <- sqrt(max(d_ns^2 - tx^2, 0))
+coords <- tibble(taxon = c(niph, pauci, stell), x = c(0, d_np, tx), y = c(0, 0, ty))
 ```
 
 ```{r fig-fst}
-#| fig-width: 7.5
-ggplot(fst_full, aes(Pop2, Pop1, fill = FST)) +
-  geom_tile(color = "white", linewidth = 0.6) +
-  geom_text(aes(label = sprintf("%.4f", FST), color = FST > 0.05), fontface = "bold", size = 4.2) +
-  scale_fill_viridis_c(option = "rocket", direction = -1, name = expression(italic(F)[ST])) +
-  scale_color_manual(values = c("TRUE" = "white", "FALSE" = "black"), guide = "none") +
-  scale_x_discrete(labels = abbrev_species) +
-  scale_y_discrete(labels = abbrev_species) +
-  labs(x = NULL, y = NULL) +
-  theme_minimal(base_size = 12) +
-  theme(axis.text.x = element_text(angle = 35, hjust = 1, face = "bold", color = "black"),
-        axis.text.y = element_text(face = "bold", color = "black"),
-        panel.grid = element_blank())
+#| code-summary: "Fst figure"
+
+# Edges: (taxon A, taxon B, Fst). Each is drawn as a line labelled with its Fst.
+edges <- list(c(niph, pauci, d_np), c(niph, stell, d_ns), c(pauci, stell, d_ps))
+cp <- function(t) coords[coords$taxon == t, ]   # coordinates of one taxon
+
+p <- plot_ly()
+for (e in edges) {
+  a <- cp(e[1]); b <- cp(e[2])
+  p <- add_trace(p, x = c(a$x, b$x), y = c(a$y, b$y), type = "scatter", mode = "lines",
+                 line = list(color = "grey50", width = 3), hoverinfo = "skip", showlegend = FALSE)
+}
+p %>%
+  add_trace(data = coords, x = ~x, y = ~y, type = "scatter", mode = "markers+text",
+            text = ~paste0("<i>", abbrev_species(taxon), "</i>"),
+            textposition = c("bottom left", "bottom right", "top center"),
+            marker = list(size = 22, color = unname(species_colors[coords$taxon]),
+                          line = list(color = "black", width = 1)),
+            hoverinfo = "text", showlegend = FALSE) %>%
+  layout(xaxis = list(visible = FALSE, scaleanchor = "y", range = c(-0.08, d_np + 0.12)),
+         yaxis = list(visible = FALSE, range = c(-0.06, ty + 0.06)),
+         # Fst value at the midpoint of each edge
+         annotations = lapply(edges, function(e) {
+           a <- cp(e[1]); b <- cp(e[2])
+           list(x = (a$x + b$x) / 2, y = (a$y + b$y) / 2, text = sprintf("<b>%.4f</b>", as.numeric(e[3])),
+                showarrow = FALSE, bgcolor = "white", font = list(size = 13))
+         })) %>%
+  widget()
 ```
 
-## 8. Windowed Fst (to convert)
+## 8. Windowed Fst {#sec-windowed}
 
-vcftools, 50 kb windows (`windowed_fst.sh`). Reads the three `.windowed.weir.fst` files. Output: Figs. 11 and 12, and the chromosome 6 block (CM074670.1, about 38 to 48.5 Mb) against background. The thesis text cites Figs. 12 and 13 for these; the captions number them 11 and 12.
+Weir and Cockerham Fst in 50 kb windows stepped by 10 kb (adjacent windows overlap), between taxa (vcftools 0.1.18, `snowgum_filtered.vcf.gz`). Windows with fewer than 10 variants are dropped and negative values are set to 0. Red lines are loess fits (span 0.05) within each chromosome.
 
-## 9. Local PCA, chromosome 6 (to convert)
-
+```{bash}
+#| eval: false
+#| code-summary: "vcftools command"
+vcftools --gzvcf snowgum_filtered.vcf.gz \
+  --weir-fst-pop <taxon A>_samples.txt --weir-fst-pop <taxon B>_samples.txt \
+  --fst-window-size 50000 --fst-window-step 10000 --out fst_<A>_vs_<B>_50kb
 ```
+
+```{r windowed-fst}
+#| code-summary: "Windowed Fst: read, genome coordinates, and loess smoothing"
+
+# vcftools windowed output: CHROM, BIN_START, BIN_END, N_VARIANTS, WEIGHTED_FST, MEAN_FST.
+# Keep windows with at least 10 variants and a defined Fst; negative Fst set to 0.
+read_windows <- function(file, label) {
+  read_tsv(file.path(data_dir, file), show_col_types = FALSE) %>%
+    filter(N_VARIANTS >= 10, is.finite(WEIGHTED_FST)) %>%
+    mutate(WEIGHTED_FST = pmax(WEIGHTED_FST, 0),
+           mid_mb = (BIN_START + BIN_END) / 2e6,     # window midpoint in Mb
+           Comparison = label)
+}
+windows <- bind_rows(
+  read_windows("fst_niph_vs_pauc_50kb.windowed.weir.fst", "niphophila vs pauciflora"),
+  read_windows("fst_niph_vs_stel_50kb.windowed.weir.fst", "niphophila vs stellulata"),
+  read_windows("fst_pauc_vs_stel_50kb.windowed.weir.fst", "pauciflora vs stellulata"))
+
+# Genome-wide x axis: chromosomes laid end to end (in name order) with a gap between them.
+# chr = chromosome number, offset = where the chromosome starts (Mb).
+gap_mb <- 5
+chrom_info <- windows %>%
+  group_by(CHROM) %>% summarise(len_mb = max(BIN_END) / 1e6, .groups = "drop") %>%
+  arrange(CHROM) %>%
+  mutate(chr = row_number(), offset = lag(cumsum(len_mb + gap_mb), default = 0))
+windows <- windows %>% left_join(chrom_info, by = "CHROM") %>% mutate(x = offset + mid_mb)
+
+# Loess fit per comparison and chromosome (span 0.05). An NA row ends each chromosome so
+# the plotted line breaks between chromosomes; chromosomes with < 50 windows are not fitted.
+smooth <- windows %>%
+  group_by(Comparison, CHROM) %>%
+  group_modify(~ {
+    if (nrow(.x) < 50) return(tibble(x = numeric(), y = numeric()))
+    m <- loess(WEIGHTED_FST ~ x, data = .x, span = 0.05)
+    tibble(x = c(.x$x, NA), y = c(pmax(predict(m), 0), NA))
+  }) %>% ungroup()
+```
+
+```{r fig-windowed}
+#| code-summary: "Genome-wide windowed Fst figure"
+
+# The chromosome 6 block highlighted below (also used in the next subsection).
+target_chr <- "CM074670.1"
+region_start <- 38e6
+region_end <- 48.5e6
+
+comps <- unique(windows$Comparison)
+chr6 <- filter(chrom_info, CHROM == target_chr)
+block_x <- chr6$offset + c(region_start, region_end) / 1e6   # block edges on the genome-wide axis
+
+# Three traces per comparison: odd-numbered chromosomes (dark), even-numbered (light),
+# and the loess lines. Coordinates are rounded and hover text uses customdata
+# (chromosome number, position in Mb) to keep the file small.
+p <- plot_ly()
+for (cmp in comps) {
+  d <- filter(windows, Comparison == cmp)
+  for (parity in c(1, 0)) {
+    dp <- filter(d, chr %% 2 == parity)
+    p <- add_trace(p, x = round(dp$x, 3), y = round(dp$WEIGHTED_FST, 4), type = "scattergl", mode = "markers",
+                   marker = list(size = 3, opacity = 0.5, color = if (parity == 1) "#2b5c8f" else "#7aa6d1"),
+                   customdata = unname(cbind(dp$chr, round(dp$mid_mb, 2))),
+                   hovertemplate = "chromosome %{customdata[0]}, %{customdata[1]} Mb<br>Fst %{y:.3f}<extra></extra>",
+                   visible = (cmp == comps[1]), showlegend = FALSE)
+  }
+  s <- filter(smooth, Comparison == cmp)
+  p <- add_trace(p, x = round(s$x, 3), y = round(s$y, 4), type = "scatter", mode = "lines", connectgaps = FALSE,
+                 line = list(color = "#e41a1c", width = 1.5), hoverinfo = "skip",
+                 visible = (cmp == comps[1]), showlegend = FALSE)
+}
+
+# Dropdown 1: choose the comparison (shows its three traces, hides the others). The
+# chromosome 6 band and its label (shape 0 and annotation 0) show for niphophila vs pauciflora only.
+cmp_buttons <- lapply(seq_along(comps), function(i) {
+  show_block <- comps[i] == "niphophila vs pauciflora"
+  list(method = "update", label = comps[i],
+       args = list(list(visible = rep(seq_along(comps) == i, each = 3)),
+                   list(`shapes[0].visible` = show_block, `annotations[0].visible` = show_block)))
+})
+
+# Dropdown 2: zoom to the whole genome or to one chromosome (sets the x axis range).
+genome_range <- c(-gap_mb, max(chrom_info$offset + chrom_info$len_mb))
+chr_buttons <- c(
+  list(list(method = "relayout", label = "All chromosomes",
+            args = list(list(xaxis.range = genome_range)))),
+  lapply(seq_len(nrow(chrom_info)), function(i) list(
+    method = "relayout", label = paste("Chromosome", chrom_info$chr[i]),
+    args = list(list(xaxis.range = c(chrom_info$offset[i], chrom_info$offset[i] + chrom_info$len_mb[i]))))))
+
+p %>%
+  layout(xaxis = list(title = "Chromosome", range = genome_range, showgrid = FALSE,
+                      tickvals = chrom_info$offset + chrom_info$len_mb / 2,  # tick at each chromosome's middle
+                      ticktext = chrom_info$chr),
+         yaxis = list(title = "Weighted Fst", range = c(0, 1)),
+         # shaded band over the chromosome 6 block
+         shapes = list(list(type = "rect", x0 = block_x[1], x1 = block_x[2], y0 = 0, y1 = 1, yref = "paper",
+                            fillcolor = "rgba(228,26,28,0.12)", line = list(width = 0), layer = "below")),
+         annotations = list(list(x = mean(block_x), y = 1, yref = "paper", yanchor = "bottom", showarrow = FALSE,
+                                 text = "chr 6 block", font = list(size = 11, color = "#e41a1c"))),
+         updatemenus = list(
+           list(type = "dropdown", direction = "down", active = 0, x = 0, y = 1.17,
+                xanchor = "left", yanchor = "top", buttons = cmp_buttons),
+           list(type = "dropdown", direction = "down", active = 0, x = 0.42, y = 1.17,
+                xanchor = "left", yanchor = "top", buttons = chr_buttons)),
+         margin = list(t = 90)) %>%
+  widget()
+```
+
+### Chromosome 6 block
+
+Block: CM074670.1, 38 to 48.5 Mb (chromosome `r chr6$chr`), against the rest of the genome for *niphophila* vs *pauciflora*. The second figure removes, for each other chromosome, its highest-Fst window and 50 kb either side, and shows the change in the genome-wide mean Fst.
+
+```{r chr6-block}
+#| code-summary: "Chromosome 6 block versus the rest of the genome"
+
+# niphophila vs pauciflora windows, flagged when they start inside the block.
+np <- filter(windows, Comparison == "niphophila vs pauciflora") %>%
+  mutate(in_block = CHROM == target_chr & BIN_START >= region_start & BIN_START <= region_end)
+
+bg_mean <- mean(np$WEIGHTED_FST)                      # genome-wide mean Fst
+block_mean <- mean(np$WEIGHTED_FST[np$in_block])      # mean Fst inside the block
+mean_excl_block <- mean(np$WEIGHTED_FST[!np$in_block])  # genome-wide mean without the block
+
+# For comparison: on every other chromosome, remove its highest-Fst window and the windows
+# within 50 kb either side, and record how much the genome-wide mean falls (%).
+peak_effects <- np %>%
+  filter(CHROM != target_chr) %>%
+  group_by(CHROM, chr) %>%
+  group_modify(~ {
+    peak <- slice_max(.x, WEIGHTED_FST, n = 1, with_ties = FALSE)
+    drop <- np$CHROM == .y$CHROM &
+      np$BIN_START >= peak$BIN_START - 50000 & np$BIN_START <= peak$BIN_START + 50000
+    tibble(peak_max = peak$WEIGHTED_FST,
+           pct_drop = (bg_mean - mean(np$WEIGHTED_FST[!drop])) / bg_mean * 100)
+  }) %>% ungroup() %>%
+  transmute(label = paste("Chromosome", chr, "top window"), pct_drop, peak_max, block = FALSE) %>%
+  # add the block itself: drop in the genome-wide mean when the whole block is removed
+  bind_rows(tibble(label = "Chromosome 6 block",
+                   pct_drop = (bg_mean - mean_excl_block) / bg_mean * 100,
+                   peak_max = max(np$WEIGHTED_FST[np$in_block]), block = TRUE)) %>%
+  arrange(pct_drop)
+write_csv(peak_effects, file.path(out_dir, "fst_peak_removal_effects.csv"))
+```
+
+Mean Fst in the block `r fmt(block_mean, 3)` (`r sum(np$in_block)` windows) against `r fmt(mean_excl_block, 3)` elsewhere (`r fmt(block_mean / mean_excl_block, 1)` times). Removing the block lowers the genome-wide mean by `r fmt(peak_effects$pct_drop[peak_effects$block], 1)`%; removing the top window of any other chromosome lowers it by at most `r fmt(max(peak_effects$pct_drop[!peak_effects$block]), 2)`%.
+
+```{r fig-block}
+#| code-summary: "Block versus rest of genome"
+
+# Distribution of window Fst inside the block and elsewhere (box = quartiles, dashed line = mean).
+np %>%
+  mutate(group = factor(if_else(in_block, "Chromosome 6 block", "Rest of genome"),
+                        levels = c("Rest of genome", "Chromosome 6 block"))) %>%
+  plot_ly(x = ~group, y = ~WEIGHTED_FST, color = ~group, colors = c("#7aa6d1", "#e41a1c"),
+          type = "box", boxmean = TRUE, boxpoints = FALSE, showlegend = FALSE) %>%
+  layout(xaxis = list(title = ""), yaxis = list(title = "Window Fst (niphophila vs pauciflora)")) %>%
+  widget()
+```
+
+```{r fig-peak-effects}
+#| code-summary: "Effect of removing the block or a chromosome's top window"
+
+plot_ly(peak_effects, x = ~pct_drop, y = ~label, type = "scatter", mode = "markers",
+        marker = list(size = 11, color = ifelse(peak_effects$block, "#e41a1c", "grey40")),
+        text = sprintf("peak window Fst %.3f", peak_effects$peak_max),
+        hovertemplate = "%{y}<br>%{x:.2f}% drop in genome-wide mean<br>%{text}<extra></extra>") %>%
+  layout(xaxis = list(title = "Drop in genome-wide mean Fst when removed (%)"),
+         yaxis = list(title = "", categoryorder = "array", categoryarray = peak_effects$label)) %>%
+  widget()
+```
+
+## 9. Local PCA of chromosome 6 {#sec-chr6}
+
+Chromosome 6 block (38 to 48.5 Mb) in the 306 *pauciflora* and *niphophila* samples, unpruned (515,243 of 2,213,743 chromosome 6 variants; PLINK 2). Putative karyotypes are k-means (k = 3) clusters on PC1.
+
+```{bash}
+#| eval: false
+#| code-summary: "PLINK 2 commands"
+plink2 --allow-extra-chr --bfile snowgum_filtered --chr CM074670.1 --from-bp 38000000 --to-bp 48500000 \
+  --keep pauci_niph_keep_samples.txt --make-bed --out chr6_region_pauci_niph
 plink2 --allow-extra-chr --bfile chr6_region_pauci_niph --pca 10 --out chr6_region_pca
 plink2 --allow-extra-chr --bfile chr6_region_pauci_niph --het --out chr6_region_het
 ```
 
-306 samples, 515,243 variants. The command that built `chr6_region_pauci_niph` is not yet located. Output: Fig. 13, plus a saved sample-by-cluster (putative karyotype) table.
+```{r chr6-local}
+#| code-summary: "Local PCA, local heterozygosity, and karyotype clusters"
 
-## 10. Latent factors (to convert)
+# PCA scores of the block (PLINK 2 .eigenvec: FID, IID, PC1..PC10; header line skipped).
+chr6_pca <- read_tsv(file.path(data_dir, "chr6_region_pca.eigenvec"), show_col_types = FALSE,
+                     col_names = c("fid", "iid", paste0("PC", 1:10)), skip = 1)
 
-Scree plot of the *pauciflora*-only PCA supporting K = 9 for LFMM. Output: Fig. 14 (not made by the original script).
+# Observed heterozygosity within the block, from the --het output.
+chr6_het <- read_tsv(file.path(data_dir, "chr6_region_het.het"), show_col_types = FALSE,
+                     col_names = c("fid", "iid", "o_hom", "e_hom", "obs_ct", "f"), skip = 1) %>%
+  mutate(local_het = (obs_ct - o_hom) / obs_ct)
 
-## 11. Isolation by distance (to convert)
+# Combine, and attach each sample's taxon (metadata IDs are doubled).
+chr6_local <- chr6_pca %>%
+  left_join(select(chr6_het, iid, local_het), by = "iid") %>%
+  mutate(sample_id = paste(iid, iid, sep = "_"), taxon = unname(taxon_of[sample_id]))
 
-Reads `pauci_stellulata_1minusIBS.mdist(.id)` (382 samples, Gadi version; command in the `.log`). Mantel tests with permutations for Appendix 3; set the seed first.
+# Putative karyotypes: k-means (k = 3) on PC1. Clusters are named by the order of their
+# PC1 centres (lowest to highest).
+km <- kmeans(chr6_local$PC1, centers = 3, nstart = 25)
+cluster_names <- c("negative PC1", "intermediate", "positive PC1")
+chr6_local <- chr6_local %>%
+  mutate(cluster = factor(cluster_names[match(km$cluster, order(km$centers[, 1]))],
+                          levels = cluster_names))
 
-## 12. Decisions and quirks
+# Saved for later use (for example, choosing individuals by karyotype).
+chr6_local %>%
+  transmute(sample = iid, taxon, PC1, local_het, cluster) %>%
+  write_csv(file.path(out_dir, "chr6_karyotype_clusters.csv"))
+```
 
-| Item | Detail |
-|---|---|
-| PCA panel | LD-pruned, chosen on principle, not from comparing outputs; compared in section 4. |
-| Sample IDs | plink2 VCF export doubles IDs (`ID_ID`); metadata are matched to that format. |
-| MON0667 | Excluded by name after the PCA; already absent from the Gadi distance matrix. |
-| Distance matrix | Laptop copy had 383 samples (included MON0667); the 382-sample Gadi copy is canonical. Old file in `old/`. |
-| Heterozygosity | *niphophila* file is a rerun of the common command; the exploratory `small-sample` run is kept separately (section 6). Thesis Table 1 F SDs for the two subspecies appear transposed (0.047 belongs to *pauciflora*, 0.037 to *niphophila*). |
-| ADMIXTURE | One run per K, seed 43; command reconstructed. |
-| Mantel tests | Original script set no seed. |
-| R packages | Not recorded originally; see session information. |
+```{r fig-chr6-local}
+#| code-summary: "PC1 versus local heterozygosity"
+
+plot_ly(chr6_local, x = ~PC1, y = ~local_het, color = ~taxon, colors = species_colors,
+        type = "scatter", mode = "markers",
+        text = ~paste0(iid, " (", cluster, ")"),
+        hovertemplate = "%{text}<br>PC1 %{x:.3f}, Ho %{y:.3f}<extra></extra>",
+        marker = list(size = 9, opacity = 0.8)) %>%
+  layout(xaxis = list(title = "PC1 (chromosome 6 block)", zeroline = FALSE),
+         yaxis = list(title = "Observed heterozygosity (block)"),
+         legend = list(orientation = "h", y = -0.15)) %>%
+  widget()
+```
+
+```{r fig-chr6-clusters}
+#| code-summary: "Samples per cluster"
+
+chr6_local %>%
+  count(cluster, taxon) %>%
+  plot_ly(x = ~cluster, y = ~n, color = ~taxon, colors = species_colors, type = "bar",
+          hovertemplate = "%{y} samples<extra></extra>") %>%
+  layout(barmode = "stack", xaxis = list(title = "Cluster on PC1 (k-means, k = 3)"),
+         yaxis = list(title = "Samples"), legend = list(orientation = "h", y = -0.25)) %>%
+  widget()
+```
+
+## 10. Latent factors {#sec-lfmm}
+
+PCA on the `r sum(taxon_of[clean_sample_ids] == pauci)` *pauciflora* samples of the analysis set (LD-pruned SNPs) to choose the number of LFMM latent factors. K = 9 was used. Each eigenvalue is tested with the Tracy-Widom statistic of Patterson et al. (2006): for eigenvalue *i* of the *n* - 1 non-zero eigenvalues, the statistic compares the *i*-th eigenvalue, normalised by the sum of the remaining eigenvalues, with its expectation under no structure (effective number of markers estimated from the remaining spectrum). Critical values of the Tracy-Widom distribution: 0.9793 (p = 0.05), 2.0234 (p = 0.01), 3.2724 (p = 0.001).
+
+```{r pauci-pca, cache=TRUE}
+#| code-summary: "PCA of the pauciflora samples and Tracy-Widom test"
+
+# PCA on the pauciflora samples of the analysis set. eigen.cnt = 0 requests every
+# eigenvalue; the Tracy-Widom test needs the whole spectrum, not only the leading ones.
+pauci_ids <- clean_sample_ids[taxon_of[clean_sample_ids] == pauci]
+pauci_pca <- snpgdsPCA(pruned_gds, sample.id = pauci_ids, autosome.only = FALSE,
+                       eigen.cnt = 0, verbose = FALSE)
+
+#' Tracy-Widom statistic for each eigenvalue (Patterson et al. 2006; same calculation as
+#' AssocTests::tw). Eigenvalue i is compared with the sum of eigenvalues i..n; a statistic
+#' above a critical value means eigenvalue i reflects structure beyond noise.
+#'
+#' @param eigenvalues  all non-zero eigenvalues, in decreasing order
+tracy_widom <- function(eigenvalues) {
+  ev <- pmax(eigenvalues, 1e-8)               # avoid zeros
+  N <- length(ev):1                           # number of eigenvalues from i to the end
+  L1 <- rev(cumsum(rev(ev)))                  # sum of eigenvalues i..n
+  L2 <- rev(cumsum(rev(ev^2)))                # sum of squared eigenvalues i..n
+  v <- N * (N + 2) / (N^2 * L2 / L1^2 - N)    # effective number of markers
+  L <- N * ev / L1                            # eigenvalue i, normalised
+  mu <- (sqrt(v - 1) + sqrt(N))^2 / v         # centring under no structure
+  sigma <- (sqrt(v - 1) + sqrt(N)) / v * (1 / sqrt(v - 1) + 1 / sqrt(N))^(1/3)  # scaling
+  (L - mu) / sigma
+}
+
+# Critical values of the Tracy-Widom distribution at three significance levels.
+tw_crit <- c("0.05" = 0.9793, "0.01" = 2.0234, "0.001" = 3.2724)
+
+# The last of the n eigenvalues is zero, so use the first n - 1 (stop if the spectrum is incomplete).
+stopifnot("snpgdsPCA returned fewer eigenvalues than samples" =
+            length(pauci_pca$eigenval) >= length(pauci_ids) - 1)
+tw_stat <- tracy_widom(pauci_pca$eigenval[seq_len(length(pauci_ids) - 1)])
+
+# Number of leading eigenvalues above each critical value (testing stops at the first
+# eigenvalue that is not significant).
+n_sig <- sapply(tw_crit, function(cp) {
+  d <- which(tw_stat < cp)[1]
+  if (is.na(d)) length(tw_stat) else d - 1
+})
+```
+
+Leading eigenvalues significant at p < 0.05: `r n_sig[["0.05"]]`; at p < 0.01: `r n_sig[["0.01"]]`; at p < 0.001: `r n_sig[["0.001"]]`.
+
+```{r fig-lfmm}
+#| code-summary: "Scree plot and Tracy-Widom statistic"
+
+n_show <- 20   # PCs shown
+k_used <- 9    # number of latent factors used in the LFMM analysis
+x <- seq_len(n_show)
+var_pct <- pauci_pca$varprop[x] * 100
+
+# Each panel starts from an empty plot_ly() so that line traces do not inherit the
+# marker settings of the data trace.
+
+# Top panel: variance explained (scree), with a dashed line at K.
+p_scree <- plot_ly() %>%
+  add_trace(x = x, y = var_pct, type = "scatter", mode = "lines+markers",
+            marker = list(size = 8), line = list(color = "grey40"), showlegend = FALSE,
+            hovertemplate = "PC%{x}: %{y:.2f}%<extra></extra>") %>%
+  add_trace(x = c(k_used, k_used), y = c(0, max(var_pct) * 1.1), type = "scatter", mode = "lines",
+            line = list(color = "black", dash = "dash", width = 1), name = paste("K =", k_used),
+            legendgroup = "k", showlegend = TRUE, hoverinfo = "skip") %>%
+  layout(yaxis = list(title = "Variance explained (%)", rangemode = "tozero"))
+
+# Bottom panel: Tracy-Widom statistic of each eigenvalue, the three critical values as
+# horizontal lines, and the same dashed line at K.
+tw_range <- range(c(tw_stat[x], tw_crit), finite = TRUE)
+p_tw <- plot_ly() %>%
+  add_trace(x = x, y = tw_stat[x], type = "scatter", mode = "lines+markers",
+            marker = list(size = 8), line = list(color = "grey40"), showlegend = FALSE,
+            hovertemplate = "PC%{x}: statistic %{y:.2f}<extra></extra>")
+for (i in seq_along(tw_crit)) {
+  p_tw <- add_trace(p_tw, x = range(x), y = rep(tw_crit[[i]], 2), type = "scatter", mode = "lines",
+                    line = list(color = "red", dash = c("dot", "dash", "solid")[i], width = 1),
+                    name = paste("p =", names(tw_crit)[i]), showlegend = TRUE,
+                    hovertemplate = paste0("p = ", names(tw_crit)[i], " (", tw_crit[[i]], ")<extra></extra>"))
+}
+p_tw <- p_tw %>%
+  add_trace(x = c(k_used, k_used), y = tw_range, type = "scatter", mode = "lines",
+            line = list(color = "black", dash = "dash", width = 1), legendgroup = "k",
+            showlegend = FALSE, hoverinfo = "skip") %>%
+  layout(yaxis = list(title = "Tracy-Widom statistic"))
+
+# Stack the panels on a shared x axis.
+subplot(p_scree, p_tw, nrows = 2, shareX = TRUE, titleY = TRUE, heights = c(0.5, 0.5)) %>%
+  layout(xaxis = list(title = "Principal component", dtick = 1),
+         legend = list(orientation = "h", y = -0.15)) %>%
+  widget()
+```
+
+## 11. Isolation by distance {#sec-ibd}
+
+Genetic distance (1 - identity-by-state, PLINK 1.9, all variants of `snowgum_filtered`, 382 samples) against geographic distance (great-circle km between sampling coordinates; samples with coordinates only). Mantel tests (Pearson, 999 permutations, `vegan::mantel`) within each taxon and for each pair of taxa, pooling the samples of both taxa. A linear fit of genetic on geographic distance is given per pair class.
+
+```{bash}
+#| eval: false
+#| code-summary: "Distance matrix command (PLINK 1.9)"
+plink --allow-extra-chr --bfile snowgum_filtered --keep admixture_keep_samples_fixed.txt \
+  --distance 1-ibs square --out pauci_stellulata_1minusIBS
+```
+
+```{r ibd-data}
+#| code-summary: "Genetic and geographic distances for every sample pair"
+
+# Genetic distance: square matrix whose rows follow the .id file (metadata IDs are doubled).
+mdist_ids <- read_tsv(file.path(data_dir, "pauci_stellulata_1minusIBS.mdist.id"),
+                      col_names = c("fid", "iid"), show_col_types = FALSE) %>%
+  mutate(sample_id = paste(iid, iid, sep = "_"))
+gen_mat <- as.matrix(read_tsv(file.path(data_dir, "pauci_stellulata_1minusIBS.mdist"),
+                              col_names = FALSE, show_col_types = FALSE))
+rownames(gen_mat) <- colnames(gen_mat) <- mdist_ids$sample_id
+
+# Geographic distance (km) between samples of the PCA set that are in the matrix and have coordinates.
+geo_coords <- pca_data %>%
+  filter(sample_id %in% mdist_ids$sample_id, !is.na(latitude), !is.na(longitude))
+geo_mat <- distm(geo_coords[, c("longitude", "latitude")], fun = distHaversine) / 1000
+rownames(geo_mat) <- colnames(geo_mat) <- geo_coords$sample_id
+
+# One row per unique sample pair with both distances and its class. Classes use the labels
+# of the kinship histogram: "within <taxon>" or "<taxon A> x <taxon B>" (short_taxon, pair_colors).
+valid_samples <- intersect(rownames(gen_mat), rownames(geo_mat))
+pair_idx <- t(combn(valid_samples, 2))
+i1 <- match(taxon_of[pair_idx[, 1]], taxa)
+i2 <- match(taxon_of[pair_idx[, 2]], taxa)
+ibd_pairs <- tibble(s1 = pair_idx[, 1], s2 = pair_idx[, 2],
+                    geo_km = geo_mat[pair_idx], gen_dist = gen_mat[pair_idx],
+                    class = ifelse(i1 == i2, paste("within", short_taxon[i1]),
+                                   paste(short_taxon[pmin(i1, i2)], "x", short_taxon[pmax(i1, i2)])))
+
+# Mantel test on the samples of one taxon (a == b) or of two taxa pooled (a != b).
+set.seed(43)  # fixes the permutations
+mantel_class <- function(a, b) {
+  ids <- valid_samples[match(taxon_of[valid_samples], taxa) %in% c(a, b)]
+  m <- mantel(as.dist(gen_mat[ids, ids]), as.dist(geo_mat[ids, ids]),
+              method = "pearson", permutations = 999)
+  tibble(class = if (a == b) paste("within", short_taxon[a]) else paste(short_taxon[a], "x", short_taxon[b]),
+         n_samples = length(ids), mantel_r = m$statistic, p_value = m$signif)
+}
+mantel_tbl <- bind_rows(Map(mantel_class, c(1:3, 1, 1, 2), c(1:3, 2, 3, 3)))
+
+# Linear fit per class: genetic distance at 0 km (intercept), change per km (slope), R^2.
+fit_tbl <- ibd_pairs %>%
+  group_by(class) %>%
+  group_modify(~ {
+    fit <- lm(gen_dist ~ geo_km, data = .x)
+    tibble(intercept_0km = coef(fit)[[1]], slope_per_km = coef(fit)[[2]],
+           r_squared = summary(fit)$r.squared, n_pairs = nrow(.x))
+  }) %>% ungroup()
+
+write_csv(mantel_tbl, file.path(out_dir, "ibd_mantel_test_results.csv"))
+write_csv(fit_tbl, file.path(out_dir, "ibd_regression_by_pair_class.csv"))
+```
+
+```{r fig-ibd}
+#| code-summary: "Genetic against geographic distance (pair class selectable)"
+
+classes <- names(pair_colors)   # the six pair classes, from the kinship histogram
+
+# Text shown above the plot for each class: Mantel result and linear fit.
+stat_text <- sapply(classes, function(cl) {
+  m <- filter(mantel_tbl, class == cl); f <- filter(fit_tbl, class == cl)
+  sprintf("Mantel r = %.3f (p = %.3f, %d samples); fit: %.4f at 0 km, %+.2e per km, R<sup>2</sup> = %.3f",
+          m$mantel_r, m$p_value, m$n_samples, f$intercept_0km, f$slope_per_km, f$r_squared)
+})
+
+# Two traces per class: the pairs (points) and the linear fit (line); one class visible at a time.
+p <- plot_ly()
+for (cl in classes) {
+  d <- filter(ibd_pairs, class == cl)
+  xr <- range(d$geo_km)
+  fit <- lm(gen_dist ~ geo_km, data = d)
+  p <- p %>%
+    add_trace(x = round(d$geo_km, 2), y = round(d$gen_dist, 4), type = "scattergl", mode = "markers",
+              marker = list(size = 4, opacity = 0.35, color = pair_colors[[cl]]),
+              hovertemplate = "%{x:.1f} km<br>1 - IBS %{y:.4f}<extra></extra>",
+              visible = (cl == classes[1]), showlegend = FALSE) %>%
+    add_trace(x = xr, y = predict(fit, data.frame(geo_km = xr)), type = "scatter", mode = "lines",
+              line = list(color = "black", width = 2), hoverinfo = "skip",
+              visible = (cl == classes[1]), showlegend = FALSE)
+}
+
+# Dropdown: choose the class (shows its two traces and its statistics line).
+ibd_buttons <- lapply(seq_along(classes), function(i) list(
+  method = "update", label = classes[i],
+  args = list(list(visible = rep(seq_along(classes) == i, each = 2)),
+              list(`annotations[0].text` = unname(stat_text[i])))))
+
+p %>%
+  layout(xaxis = list(title = "Geographic distance (km)", rangemode = "tozero"),
+         yaxis = list(title = "Genetic distance (1 - IBS)"),
+         annotations = list(list(text = unname(stat_text[1]), x = 0, y = 1.02, xref = "paper", yref = "paper",
+                                 xanchor = "left", yanchor = "bottom", showarrow = FALSE)),
+         updatemenus = list(list(type = "dropdown", direction = "down", active = 0, x = 0, y = 1.17,
+                                 xanchor = "left", yanchor = "top", buttons = ibd_buttons)),
+         margin = list(t = 100)) %>%
+  widget()
+```
+
+```{r fig-mantel}
+#| code-summary: "Mantel correlation by pair class"
+
+# One point per class; filled when p < 0.05.
+mantel_tbl %>%
+  arrange(mantel_r) %>%
+  plot_ly(x = ~mantel_r, y = ~class, type = "scatter", mode = "markers",
+          marker = list(size = 12, color = ~ifelse(p_value < 0.05, "#2b5c8f", "white"),
+                        line = list(color = "#2b5c8f", width = 2)),
+          text = ~sprintf("%d samples, p = %.3f", n_samples, p_value),
+          hovertemplate = "%{y}<br>Mantel r = %{x:.3f}<br>%{text}<extra></extra>") %>%
+  layout(xaxis = list(title = "Mantel r (genetic vs geographic distance)", zeroline = TRUE),
+         yaxis = list(title = "", categoryorder = "array", categoryarray = arrange(mantel_tbl, mantel_r)$class)) %>%
+  widget()
+```
 
 ## Notes for the paper (not acted on)
-
-**Planned**
 
 - More *niphophila* data (currently n = 49, two sky islands).
 - dxy (a workaround exists that Kevin Murray knows about).
 - All other subspecies, when available.
 - Focus on chromosome 6, possibly with a reference assembly per subspecies; long-read sequencing is under way, at least for *niphophila* and *pauciflora*.
 - A third subspecies would span the sequencing spectrum: *pauciflora* mostly short read, *niphophila* split, others almost entirely long read.
-
-**Observations**
-
-- dxy needs per-site denominators (callable invariant sites); the current VCF is variant-only with MAC > 10, so dxy from it is biased. Compute it between karyotype classes as well as between subspecies.
-- Choose long-read individuals as homozygotes of each local-PCA cluster, with haplotype-resolved assemblies; polarize the arrangement with *E. regnans* and *E. stellulata*.
-- Platform is confounded with taxon in the planned design, and mixed-platform PCA can cluster by platform. Sequencing a few *niphophila* individuals on both platforms would measure platform error and reference bias.
-- ADMIXTURE replicates (several seeds per K) would test whether K = 3 is stable and whether the K = 4 northern split is reproducible.
-- Save the chromosome 6 karyotype table as a durable output.
-
-## Session information
-
-```{r session}
-sessionInfo()
-snpgdsClose(pruned_gds)
-```
